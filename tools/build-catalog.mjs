@@ -192,7 +192,7 @@ async function fetchWindy() {
 }
 
 // 公開中のカタログ（前回ビルド結果）を取得。クォータ超過時のフォールバック用。
-const DEPLOYED_URL = "https://okawayosuke-coder.github.io/live-cam-japan/data/catalog.json";
+const DEPLOYED_URL = "https://yosukeokawa7751-wq.github.io/live-cam-japan/data/catalog.json";
 async function fetchDeployedCatalog() {
   try {
     const res = await fetch(`${DEPLOYED_URL}?cb=${Date.now()}`);
