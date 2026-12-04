@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy-retry.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
 
@@ -61,7 +61,19 @@ jobs:
         with:
           path: "."
 
+      # アップロード直後に deploy-pages が成果物を見つけられず落ちることがある
+      # （"No artifacts named github-pages were found"。成果物自体はアップロード済み。2026-11〜12に4回）。
+      # 1回目が失敗したら60秒待って1度だけ再試行する。
       - id: deploy
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+
+      - name: Wait before retrying deploy
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 60
+
+      - id: deploy-retry
+        if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v5
 
   # 公開リポジトリは「60日間リポジトリに動きが無い」と定期実行が自動停止される（2026-10-16 に実際に停止）。
