@@ -19,15 +19,99 @@ export const REGION_HINTS = [
   ["kyushu",   ["福岡", "博多", "熊本", "長崎", "鹿児島", "宮崎", "大分", "佐賀", "沖縄", "那覇", "石垣", "桜島", "阿蘇", "名護", "八重山", "宮古", "fukuoka", "okinawa", "naha"]],
 ];
 
-export const CATEGORY_HINTS = [
-  ["mountain", ["山", "岳", "高原", "森", "湖", "滝", "fuji", "mountain", "mt."]],
-  ["coast",    ["海", "港", "ビーチ", "浜", "湾", "島", "漁港", "beach", "port", "bay", "ocean", "coast"]],
-  ["river",    ["川", "河川", "ダム", "防災", "水位", "river", "dam"]],
-  ["road",     ["道路", "国道", "交通", "峠", "高速", "road", "traffic"]],
-  ["city",     ["渋谷", "新宿", "繁華街", "駅前", "スクランブル", "街", "crossing", "city", "street"]],
-  ["weather",  ["空", "天気", "雲", "夕日", "朝日", "星", "sky", "weather", "sunset"]],
-  ["scenery",  ["観光", "絶景", "景観", "temple", "shrine", "寺", "神社", "城", "scenic"]],
+// 分類の規則。上から順に見て、最初に当たったものを採用する（強い手がかり→弱い手がかり）。
+// 旧版は「山」「島」「川」の1文字一致を先頭に置いていたため、松山空港や山梨県の道路カメラが「山・自然」、
+// 広島・福島のカメラが「海・港」に入っていた（2026-12-25 に公開データで確認）。
+const CATEGORY_RULES = [
+  ["river",    /河川|水位|水防|映像監視局|調節池|調整池|ダム|水門|樋門|樋管|排水機場|取水|放水路|浄水場/],
+  ["mountain", /桜島|雲仙|火山|火口|スキー場|スキーリゾート|ゲレンデ|volcano|\bski\b/],
+  ["city",     /スクランブル|繁華街|歌舞伎町|道頓堀|商店街|駅前|crossing|downtown/],
+  ["road",     /空港|飛行場|airport|道路|国道|県道|交通|渋滞|交差点|高速|インターチェンジ|\bic\b|バイパス|自動車道|峠|踏切|traffic|highway|鉄道|新幹線|電車|列車|駅|\bstation\b|\btrains?\b|railway/],
+  ["coast",    /海|港|ビーチ|浜|湾|島|岬|灯台|サーフ|波|磯|beach|\bsurf|ocean|coast|harbou?r|\bport\b|\bbay\b|\bsea\b|island/],
+  ["river",    /川|\briver\b|\bdam\b/],
+  ["mountain", /山|岳|高原|森|湖|沼|滝|渓谷|ロープウェイ|\bfuji\b|mountain|\bmt\b|\blake\b/],
+  ["city",     /街|渋谷|新宿|銀座|street/],
+  ["weather",  /空|天気|雲|夕日|朝日|星|\bsky\b|weather|sunset/],
+  ["river",    /防災/],
 ];
+// 分類の前に取り除く地名（「山」「川」「島」「海」等の字を含むが、場所の種類を表さないもの）
+const PLACE_NOISE = new RegExp([
+  "道の駅", "北海道", "東海", "熱海", "海老名", "海南", "海陽",
+  "和歌山", "山口", "山形", "山梨", "岡山", "富山", "松山", "福山", "郡山", "津山", "館山", "葉山", "狭山", "守山", "犬山", "小山市", "村山", "山科", "山陽", "山陰", "山手", "山田", "山本", "山ノ内", "飛騨高山", "高山市",
+  "青森", "大森", "森町",
+  "神奈川", "石川", "香川", "旭川", "滝川", "川崎", "川越", "川口", "川西", "立川", "品川", "荒川区", "江戸川区", "市川", "掛川", "豊川市", "寒川", "白川郷", "湯川ふるさと公園",
+  "鹿児島", "広島", "福島", "徳島", "島根", "三島", "鹿島", "豊島", "島田", "島原", "中島",
+  "横浜", "浜松", "浜田", "長浜", "港区", "港南",
+  "筑波", "阿波", "丹波", "難波", "霊波",
+].join("|"), "g");
+
+// 都道府県の一覧: [名前, 英語名(Windyの地名), 地方, 南, 西, 北, 東, 代表点の緯度, 経度]。
+// 範囲は国土交通省「川の防災情報」の都道府県一覧(prefarea.json・2026-12-25取得)を小数2桁に丸めたもの。
+// 用途: ①県名が分かるカメラの地方を正しく決める（矩形だけの判定では福島県南部→関東のような誤りが出る）
+//       ②同名の地名が他県に置かれるのを防ぐ（岩手県遠野市「山口」が山口県に置かれていた）
+export const PREFS = [
+  ["北海道", "Hokkaido", "hokkaido", 41.35, 139.33, 45.53, 146.44, 43.08, 141.50],
+  ["青森県", "Aomori", "tohoku", 40.22, 139.86, 41.56, 141.68, 40.87, 140.70],
+  ["岩手県", "Iwate", "tohoku", 38.75, 140.65, 40.45, 142.07, 39.52, 141.37],
+  ["宮城県", "Miyagi", "tohoku", 37.77, 140.27, 39.00, 141.68, 38.27, 140.87],
+  ["秋田県", "Akita", "tohoku", 38.87, 139.69, 40.51, 141.00, 39.73, 140.31],
+  ["山形県", "Yamagata", "tohoku", 37.73, 139.52, 39.21, 140.65, 38.41, 140.22],
+  ["福島県", "Fukushima", "tohoku", 36.79, 139.16, 37.98, 141.04, 37.32, 140.04],
+  ["茨城県", "Ibaraki", "kanto", 35.74, 139.69, 36.95, 140.85, 36.29, 140.35],
+  ["栃木県", "Tochigi", "kanto", 36.20, 139.33, 37.16, 140.29, 36.59, 139.82],
+  ["群馬県", "Gunma", "kanto", 35.99, 138.40, 37.06, 139.67, 36.39, 139.01],
+  ["埼玉県", "Saitama", "kanto", 35.75, 138.71, 36.28, 139.90, 35.94, 139.37],
+  ["千葉県", "Chiba", "kanto", 34.90, 139.74, 36.10, 140.87, 35.67, 140.12],
+  ["東京都", "Tokyo", "kanto", 24.22, 138.94, 35.90, 153.99, 35.69, 139.32],
+  ["神奈川県", "Kanagawa", "kanto", 35.13, 138.92, 35.67, 139.84, 35.40, 139.26],
+  ["新潟県", "Niigata", "chubu", 36.74, 137.63, 38.55, 139.90, 37.53, 138.98],
+  ["富山県", "Toyama", "chubu", 36.27, 136.77, 36.98, 137.76, 36.68, 137.20],
+  ["石川県", "Ishikawa", "chubu", 36.07, 136.24, 37.86, 137.36, 36.80, 136.71],
+  ["福井県", "Fukui", "chubu", 35.34, 135.45, 36.30, 136.83, 35.84, 136.07],
+  ["山梨県", "Yamanashi", "chubu", 35.17, 138.18, 35.97, 139.13, 35.59, 138.63],
+  ["長野県", "Nagano", "chubu", 35.20, 137.32, 37.03, 138.74, 36.18, 138.11],
+  ["岐阜県", "Gifu", "chubu", 35.13, 136.28, 36.47, 137.65, 35.73, 137.00],
+  ["静岡県", "Shizuoka", "chubu", 34.57, 137.47, 35.65, 139.18, 35.05, 138.29],
+  ["愛知県", "Aichi", "chubu", 34.58, 136.67, 35.42, 137.84, 35.00, 137.13],
+  ["三重県", "Mie", "kinki", 33.72, 135.85, 35.26, 136.99, 34.50, 136.22],
+  ["滋賀県", "Shiga", "kinki", 34.79, 135.76, 35.70, 136.46, 35.23, 136.09],
+  ["京都府", "Kyoto", "kinki", 34.71, 134.85, 35.78, 136.05, 35.14, 135.50],
+  ["大阪府", "Osaka", "kinki", 34.27, 135.09, 35.05, 135.75, 34.69, 135.52],
+  ["兵庫県", "Hyogo", "kinki", 34.16, 134.25, 35.67, 135.47, 34.98, 134.72],
+  ["奈良県", "Nara", "kinki", 33.86, 135.54, 34.78, 136.23, 34.29, 135.80],
+  ["和歌山県", "Wakayama", "kinki", 33.43, 135.00, 34.38, 136.01, 33.91, 135.37],
+  ["鳥取県", "Tottori", "chugoku", 35.06, 133.14, 35.61, 134.52, 35.28, 133.84],
+  ["島根県", "Shimane", "chugoku", 34.30, 131.67, 37.25, 133.39, 34.92, 132.40],
+  ["岡山県", "Okayama", "chugoku", 34.30, 133.27, 35.35, 134.41, 34.77, 133.82],
+  ["広島県", "Hiroshima", "chugoku", 34.03, 132.04, 35.11, 133.47, 34.50, 132.75],
+  ["山口県", "Yamaguchi", "chugoku", 33.71, 130.77, 34.80, 132.49, 34.13, 131.42],
+  ["徳島県", "Tokushima", "shikoku", 33.54, 133.66, 34.25, 134.82, 33.93, 134.19],
+  ["香川県", "Kagawa", "shikoku", 34.01, 133.45, 34.56, 134.45, 34.16, 133.97],
+  ["愛媛県", "Ehime", "shikoku", 32.90, 132.01, 34.30, 133.69, 33.52, 132.87],
+  ["高知県", "Kochi", "shikoku", 32.70, 132.48, 33.88, 134.31, 33.31, 133.30],
+  ["福岡県", "Fukuoka", "kyushu", 33.00, 129.98, 34.25, 131.19, 33.53, 130.49],
+  ["佐賀県", "Saga", "kyushu", 32.95, 129.74, 33.62, 130.54, 33.21, 130.06],
+  ["長崎県", "Nagasaki", "kyushu", 31.99, 128.34, 34.73, 130.39, 33.06, 129.43],
+  ["熊本県", "Kumamoto", "kyushu", 32.09, 129.94, 33.20, 131.33, 32.51, 130.78],
+  ["大分県", "Oita", "kyushu", 32.71, 130.82, 33.74, 132.10, 33.16, 131.36],
+  ["宮崎県", "Miyazaki", "kyushu", 31.36, 130.70, 32.84, 131.89, 32.18, 131.31],
+  ["鹿児島県", "Kagoshima", "kyushu", 27.02, 128.40, 32.31, 131.21, 31.27, 130.46],
+  ["沖縄県", "Okinawa", "kyushu", 24.05, 122.93, 27.89, 131.33, 26.50, 127.86],
+];
+// 文中で最初に出てくる都道府県（「県」「府」等まで付いた正式名だけを見る＝「山口」のような地名と混同しない）
+export function prefOf(text = "") {
+  let best = null, at = Infinity;
+  for (const [name, , region, s, w, n, e, lat, lng] of PREFS) {
+    const i = text.indexOf(name);
+    if (i >= 0 && i < at) { at = i; best = { name, region, s, w, n, e, lat, lng }; }
+  }
+  return best;
+}
+// Windy の地名（"Aizuwakamatsu, Fukushima Prefecture, Japan"）→ 地方
+const REGION_BY_EN = new Map(PREFS.map(([, en, region]) => [en.toLowerCase(), region]));
+export function regionOfEnglishPref(name = "") {
+  return REGION_BY_EN.get(name.toLowerCase().replace(/ prefecture$/, "").trim()) || null;
+}
 
 export function guessRegion(text = "") {
   const t = text.toLowerCase();
@@ -36,10 +120,12 @@ export function guessRegion(text = "") {
   }
   return null;
 }
-export function guessCategory(text = "") {
-  const t = text.toLowerCase();
-  for (const [id, words] of CATEGORY_HINTS) {
-    if (words.some((w) => t.includes(w.toLowerCase()))) return id;
+// 名称を優先し、名称に手がかりが無いときだけチャンネル名等（sub）を見る。
+export function guessCategory(title = "", sub = "") {
+  for (const s of [title, sub]) {
+    const t = String(s || "").normalize("NFKC").replace(PLACE_NOISE, "").toLowerCase(); // NFKC: 全角「ＩＣ」等を半角に
+    const hit = CATEGORY_RULES.find(([, rx]) => rx.test(t));
+    if (hit) return hit[0];
   }
   return "scenery";
 }
@@ -50,6 +136,7 @@ export function guessCategory(text = "") {
 // これにより「先頭で判定」の順序ハック（草津駅>草津, 伊豆白浜>伊豆, 空港>市名）が順序に依らず成立する。
 export const GAZETTEER = [
   // 同名衝突回避
+  ["遠野市", 39.328, 141.534],    // 「遠野市 山口の水車」が山口県に置かれていた
   ["草津駅", 35.013, 135.960],   // 滋賀。群馬の「草津温泉」と区別
   ["伊豆白浜", 34.675, 138.953], // 静岡下田。本州"伊豆"中心より具体
   // 空港（市名と離れているため個別キー）
@@ -501,13 +588,17 @@ export const REGION_CENTER = {
 };
 
 // 最長一致で地名→座標を引く（部分文字列シャドウ回避）。日本語キーは toLowerCase の影響を受けない。
-export function geocodeTitle(text = "", regionId = null) {
-  const t = text.toLowerCase();
+// pref（prefOf の結果）があれば、その県の範囲から外れる候補は採らない（余白 約5km）。
+const GAZETTEER_LC = GAZETTEER.map(([name, lat, lng]) => [name.toLowerCase(), lat, lng]);
+export function geocodeTitle(text = "", regionId = null, pref = null) {
+  const t = text.toLowerCase(), M = 0.05;
+  const inPref = (lat, lng) => !pref || (lat >= pref.s - M && lat <= pref.n + M && lng >= pref.w - M && lng <= pref.e + M);
   let best = null, bestLen = -1;
-  for (const [name, lat, lng] of GAZETTEER) {
-    if (name.length > bestLen && t.includes(name.toLowerCase())) { best = { lat, lng, approx: true }; bestLen = name.length; }
+  for (const [name, lat, lng] of GAZETTEER_LC) {
+    if (name.length > bestLen && t.includes(name) && inPref(lat, lng)) { best = { lat, lng, approx: true }; bestLen = name.length; }
   }
   if (best) return best;
+  if (pref) return { lat: pref.lat, lng: pref.lng, approx: true }; // 県までしか分からない → 県の代表点
   if (regionId && REGION_CENTER[regionId]) {
     const [lat, lng] = REGION_CENTER[regionId];
     return { lat, lng, approx: true };

@@ -5,10 +5,10 @@
 //       → コード更新が即反映され「古いキャッシュで動く」問題を起こさない。
 // 対象: 同一オリジンのGETのみ。YouTube/Windy/地図タイル等の外部は素通し。
 // ============================================================================
-const CACHE = "lcj-shell-v8";
+const CACHE = "lcj-shell-v9";
 const SHELL = [
-  "./", "./index.html", "./styles.css",
-  "./app.js?v=8", "./config.js?v=8", "./sources.js?v=8", "./geo.js?v=8",
+  "./", "./index.html", "./styles.css?v=9",
+  "./app.js?v=9", "./config.js?v=9", "./sources.js?v=9", "./cameras.js?v=9", "./geo.js?v=9",
   "./manifest.webmanifest", "./icon.svg",
 ];
 
@@ -46,6 +46,7 @@ self.addEventListener("fetch", (e) => {
         }
         return res;
       })
-      .catch(() => caches.match(e.request).then((r) => r || caches.match("./index.html")))
+      // index.html で代用するのはページを開くときだけ（JSやCSSの代わりにHTMLを返すと画面が壊れる）
+      .catch(() => caches.match(e.request).then((r) => r || (e.request.mode === "navigate" ? caches.match("./index.html") : Response.error())))
   );
 });

@@ -17,8 +17,9 @@
 import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { REGIONS, regionOf, regionBoxes, DEFAULT_PLAYLISTS } from "../config.js";
-import { guessRegion, guessCategory, geocodeTitle } from "../geo.js";
+import { REGIONS, regionBoxes, DEFAULT_PLAYLISTS } from "../config.js";
+import { guessCategory } from "../geo.js";
+import { youtubeToCamera, windyToCamera, locateByName } from "../cameras.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const OUT = join(__dirname, "..", "data", "catalog.json");
@@ -40,22 +41,6 @@ const SEARCH_QUERIES = [
   "駅 ライブカメラ", "港 ライブカメラ", "夜景 ライブカメラ", "城 ライブカメラ",
 ];
 const PLAYLIST_PAGES = 2; // 1プレイリストあたり最大ページ数（50件/ページ）。500本超に拡大したためクォータ配慮で2ページ（発掘時も2ページで実効確認済み）
-
-// 検索が拾うノイズの除外。
-// ・EXCLUDE_CHANNELS: 海外カメラ/機種デモ/店内/地震速報専用 等（そのチャンネルに正規の地点カメラが無いものだけ）。
-// ・EXCLUDE_TITLE_RX: ニュース番組の常時配信。局名では消さない（同じ局の空港/街カメラを残すため）タイトルで判定。
-const EXCLUDE_CHANNELS = new Set([
-  // 海外（日本サイトに不要・検索流入）
-  "Bristol Parks and Recreation- Maine","Deerfield Beach Live","Luxury Island","Surfline","Surfers Warehouse",
-  "Waves of the World","The Hale Pau Hana","Titahi Bay Surf Cam","afarTV","Ozolio Live","911 Surf Report",
-  "Amazing Taitung 台東就醬玩","The Surfers View","NJ Beach Cams","Scarborough Beach","AlohaLiveCam",
-  "Venice Vive","Boston and Maine Live","Waikiki Aquarium",
-  // カメラ機種デモ・総集編巡回・店内/ペット（特定地点でない）
-  "Digital Eye Field Lab CTS","Armchair Traveler","Earth Now","もふもふペットCafe","ウミネコ商店",
-  // 地震速報専用（カメラではない）
-  "株式会社ティーファイブプロジェクト","JDQ-地震情報",
-]);
-const EXCLUDE_TITLE_RX = /ニュースまとめ|昼のニュース|24H ?NEWS|NEWS LIVE NOW|Japan News Digest|緊急地震速報|地震速報ライブ|WORLD-JAPAN News|最新ニュース|コミックマーケット|待機列/i;
 
 // ===== YouTube =====
 const YT = "https://www.googleapis.com/youtube/v3";
@@ -92,6 +77,7 @@ async function ytSearchIds(q) {
 }
 let quotaHit = false; // YouTube日次クォータ/レート超過の検知。超過時は不完全なカタログで既存を上書きしない。
 let ytSkipped = 0;    // 再試行しても取れず飛ばした videos.list の回数（50件単位）。不完全さの判定に quotaHit と併用。
+const checkedIds = new Set(); // 今回 videos.list で実際に確認できた動画ID（ライブ終了も含む）
 async function ytVideosLive(ids) {
   const cams=[];
   for (let i=0;i<ids.length;i+=50){
@@ -101,33 +87,15 @@ async function ytVideosLive(ids) {
       if(e.reason==="quotaExceeded"||e.reason==="rateLimitExceeded"){ quotaHit=true; console.warn("  videos.list クォータ超過→以降スキップ"); break; }
       ytSkipped++; console.warn(`  videos.list ${i}〜${i+49}件目を飛ばす（${e.message}）`); continue; // 1回の障害でビルド全体を落とさない
     }
+    ids.slice(i,i+50).forEach((id)=>checkedIds.add(id));
     for (const v of d.items||[]) {
-      if (v?.snippet?.liveBroadcastContent!=="live") continue;
-      const sn=v.snippet, title=sn.title||"(無題)";
-      if (EXCLUDE_CHANNELS.has(sn.channelTitle) || EXCLUDE_TITLE_RX.test(title)) continue; // 海外/ニュース/非カメラ除外
-      // 地名推定は title＋channelTitle のみ（descriptionは他カメラ一覧を列挙しがちで誤マッチの元）
-      const text=`${title} ${sn.channelTitle||""}`;
-      const guessed=guessRegion(text), geo=geocodeTitle(text,guessed);
-      const region = geo ? (regionOf(geo.lat,geo.lng)||guessed) : guessed;
-      // 地域不明かつタイトルに日本語が無い＝海外カメラとみなし除外（ハワイ/米/NZ等のサーフ配信対策）。
-      // 日本語タイトルや地名一致(region!=null)のカメラは残す。
-      if (region == null && !/[぀-ヿ一-鿿ー]/.test(title)) continue;
-      const viewers=v?.liveStreamingDetails?.concurrentViewers;
-      cams.push({
-        id:`yt:${v.id}`, source:"youtube", title, place:sn.channelTitle||"",
-        region,
-        category: guessCategory(text), lat: geo?.lat??null, lng: geo?.lng??null, approxLocation:!!geo,
-        embeddable: v?.status?.embeddable!==false, embedType:"iframe",
-        embedUrl:`https://www.youtube.com/embed/${v.id}?autoplay=1&mute=1&playsinline=1`,
-        imageUrl:null, thumbUrl: sn.thumbnails?.medium?.url||sn.thumbnails?.high?.url||sn.thumbnails?.default?.url||null,
-        detailUrl:`https://www.youtube.com/watch?v=${v.id}`, status:"live",
-        note: viewers?`ライブ中・視聴 ${Number(viewers).toLocaleString()}人`:"ライブ配信中", lastChecked:new Date().toISOString(),
-      });
+      const c = youtubeToCamera(v);
+      if (c) cams.push(c);
     }
   }
   return cams;
 }
-async function fetchYouTube() {
+async function fetchYouTube(prevIds = []) {
   if (!YT_KEY) { console.warn("  (YOUTUBE_API_KEY未設定→YouTubeスキップ)"); return []; }
   const idSet=new Set();
   for (const pid of PLAYLISTS) {
@@ -141,6 +109,10 @@ async function fetchYouTube() {
     }
   }
   for (const q of SEARCH_QUERIES) { try { (await ytSearchIds(q)).forEach(id=>idSet.add(id)); } catch(e){ console.warn("  search失敗",q,e.message); if(e.reason==="quotaExceeded"||e.reason==="rateLimitExceeded"){quotaHit=true;break;} } }
+  // 前回公開していた配信も候補に足す。長く続く配信はチャンネルの新着100件から押し出され、再生リストだけでは見つからなくなる。
+  // 続いているかは videos.list が判定するので、終わった配信が残ることはない（約1,400件で28ユニット）。
+  const before=idSet.size; prevIds.forEach(id=>idSet.add(id));
+  console.log(`  YouTube: 候補 ${before}件＋前回公開分から ${idSet.size-before}件`);
   const cams=await ytVideosLive([...idSet]);
   console.log(`  YouTube: ライブ ${cams.length}件`);
   return cams;
@@ -148,25 +120,19 @@ async function fetchYouTube() {
 
 // ===== Windy =====
 const WINDY = "https://api.windy.com/webcams/api/v3/webcams";
-function windyCategory(cats=[]) { const ids=cats.map(c=>typeof c==="string"?c:c.id||"").join(" ").toLowerCase(); if(/(beach|harbor|harbour|sea|coast|island|bay|port)/.test(ids))return "coast"; if(/(mountain|ski|lake|forest|nature|volcano)/.test(ids))return "mountain"; if(/(traffic|highway|road)/.test(ids))return "road"; if(/(city|square|town|landmark|building)/.test(ids))return "city"; if(/(weather|sky)/.test(ids))return "weather"; if(/(river|dam)/.test(ids))return "river"; return "scenery"; }
-function windyToCamera(w) {
-  const loc=w.location||{}, lat=loc.latitude??null, lng=loc.longitude??null, player=w.player||{}, hasLive=!!player.live;
-  // 「active」申告でも画像が2日以上更新されていないものは実質停止（2026-10に申告active・画像は1週間前のカメラを確認）。
-  // 平常時のビルドでは全件が24時間以内の更新だったので、48時間なら正常なカメラは落とさない。
-  const stale=w.lastUpdatedOn && Date.now()-new Date(w.lastUpdatedOn).getTime()>48*3600e3;
-  const imgs=w.images||{}, active=(w.status||"").toLowerCase()==="active" && !stale;
-  const place=[loc.city,loc.region,loc.country].filter(Boolean).join(", ");
-  const updated=w.lastUpdatedOn?"・更新 "+new Date(w.lastUpdatedOn).toLocaleString("ja-JP"):"";
-  return {
-    id:`windy:${w.webcamId}`, source:"windy", title:w.title||place||`Webcam ${w.webcamId}`, place,
-    region: regionOf(lat,lng), category: windyCategory(w.categories), lat, lng, hasLive, embedType:"iframe",
-    embedUrl: player.live||player.day||player.month||(w.webcamId?`https://webcams.windy.com/webcams/public/embed/player/${w.webcamId}/day`:null),
-    imageUrl: imgs.current?.preview||null, thumbUrl: imgs.current?.preview||imgs.current?.thumbnail||imgs.daylight?.preview||null,
-    detailUrl: w.urls?.detail||(w.webcamId?`https://www.windy.com/webcams/${w.webcamId}`:null),
-    status: active?(hasLive?"live":"reported"):"offline",
-    note: active?(hasLive?`Windy: ライブ配信${updated}`:`Windy: 稼働中（静止画/タイムラプス）${updated}`):"Windy: 停止中",
-    lastChecked: w.lastUpdatedOn||null,
-  };
+let windyIncomplete = false; // 取得できなかった矩形があるか（前回公開分で補う判定に使う）
+async function windyPage(r, offset, tries = 3) {
+  const usp = new URLSearchParams({ bbox: `${r.n},${r.e},${r.s},${r.w}`, include: "categories,images,location,player,urls", limit: "50", offset: String(offset) });
+  for (let attempt = 1; ; attempt++) {
+    let msg, retry = true;
+    try {
+      const res = await fetch(`${WINDY}?${usp}`, { headers: { "x-windy-api-key": WINDY_KEY }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      if (res.ok) return (await res.json()).webcams || [];
+      msg = `HTTP ${res.status}`; retry = res.status === 429 || res.status >= 500;
+    } catch (e) { msg = e.name === "TimeoutError" ? "timeout" : e.message; }
+    if (!retry || attempt >= tries) throw new Error(msg);
+    await sleep(1000 * 2 ** (attempt - 1));
+  }
 }
 async function fetchWindy() {
   if (!WINDY_KEY) { console.warn("  (WINDY_API_KEY未設定→Windyスキップ)"); return []; }
@@ -174,80 +140,66 @@ async function fetchWindy() {
   // 地方ごとの矩形＋飛び地（伊勢志摩など）を順に取得。重複は byId で除く。
   for (const r of REGIONS.flatMap((g)=>regionBoxes(g).map((b)=>({...b,name:g.name})))) {
     for (let offset=0;offset<500;offset+=50) { // 2026-10時点の最大は中部400件＝上限500で取りこぼしなし
-      const usp=new URLSearchParams({bbox:`${r.n},${r.e},${r.s},${r.w}`,include:"categories,images,location,player,urls",limit:"50",offset:String(offset)});
-      let data;
-      try {
-        const res=await fetch(`${WINDY}?${usp}`,{headers:{"x-windy-api-key":WINDY_KEY},signal:AbortSignal.timeout(FETCH_TIMEOUT_MS)});
-        if (!res.ok) { console.warn(`  Windy ${r.name} HTTP ${res.status}`); break; }
-        data=await res.json();
-      } catch(e){ console.warn(`  Windy ${r.name} 通信失敗（${e.name==="TimeoutError"?"timeout":e.message}）→この地方の残りを飛ばす`); break; } // 例外でビルド全体を落とさない
-      const list=data.webcams||[];
-      for (const w of list) { const c=windyToCamera(w); if (c.status!=="offline" && !byId.has(c.id)) byId.set(c.id,c); }
+      let list;
+      try { list=await windyPage(r,offset); }
+      catch(e){ windyIncomplete=true; console.warn(`  Windy ${r.name} 取得失敗（${e.message}）→この地方の残りを飛ばす`); break; } // 例外でビルド全体を落とさない
+      for (const w of list) { const c=windyToCamera(w); if (c && c.status!=="offline" && !byId.has(c.id)) byId.set(c.id,c); }
       if (list.length<50) break;
-      await new Promise(x=>setTimeout(x,200));
+      await sleep(200);
     }
   }
   console.log(`  Windy: 稼働 ${byId.size}件`);
   return [...byId.values()];
 }
 
-// 公開中のカタログ（前回ビルド結果）を取得。クォータ超過時のフォールバック用。
+// 公開中のカタログ（前回ビルド結果）を取得。
 const DEPLOYED_URL = "https://yosukeokawa7751-wq.github.io/live-cam-japan/data/catalog.json";
 async function fetchDeployedCatalog() {
   try {
-    const res = await fetch(`${DEPLOYED_URL}?cb=${Date.now()}`);
+    const res = await fetch(`${DEPLOYED_URL}?cb=${Date.now()}`, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (!res.ok) return null;
     const d = await res.json();
     return Array.isArray(d.cameras) ? d.cameras : null;
   } catch { return null; }
 }
-// カメラの title/place から座標・地域を現在の geo.js で再計算（辞書更新を反映）。
+// カメラの title/place から座標・地域・分類を現在の geo.js で再計算（辞書更新を反映）。
 function regeocode(c) {
-  const text = `${c.title} ${c.place || ""}`;
-  const guessed = guessRegion(text);
-  const geo = geocodeTitle(text, guessed);
-  const region = geo ? (regionOf(geo.lat, geo.lng) || guessed) : guessed;
-  return { ...c, lat: geo?.lat ?? null, lng: geo?.lng ?? null, approxLocation: !!geo, region };
+  return { ...c, ...locateByName(c.title, c.place || ""), category: guessCategory(c.title, c.place || "") };
 }
 
 async function main() {
   console.log("公開用カタログを生成中…");
-  const [yt, windy] = await Promise.all([fetchYouTube(), fetchWindy()]);
-  const byId=new Map();
-  for (const c of [...yt, ...windy]) if (!byId.has(c.id)) byId.set(c.id, c);
-  let cameras=[...byId.values()];
+  // 前回の公開分。①続いている配信の再確認の候補 ②取得に失敗した分の補い に使う（読めなくても続行）。
+  const prev = (await fetchDeployedCatalog()) || [];
+  const prevYt = prev.filter((c) => c.source === "youtube"), prevWindy = prev.filter((c) => c.source === "windy");
+  const [yt, windy] = await Promise.all([fetchYouTube(prevYt.map((c) => c.id.replace(/^yt:/, ""))), fetchWindy()]);
 
-  // 通常は総数≈2,500件。クォータ超過/障害でYouTubeがほぼ0に落ちるとWindy(~1,200)のみでFLOORを下回る。
-  const FLOOR = 2000;
   // YouTube取得が不完全か（日次クォータ超過、または再試行しても取れず飛ばした分がある）
   const ytIncomplete = quotaHit || ytSkipped > 0;
   if (ytSkipped) console.warn(`⚠ videos.list を ${ytSkipped}回分（最大${ytSkipped*50}件）飛ばした`);
 
-  // フォールバック: YouTubeが大きく欠けた場合、公開中カタログのカメラを
-  // 現在の geo.js で再ジオコーディングして再利用する（新鮮なWindyは今回分を使用）。
-  // これで①サイトがWindyのみに転落しない ②geo.jsの辞書修正(座標是正)はクォータ枯渇中でも反映される。
-  // 再利用分の lastChecked は元のまま残る＝画面側で「最終確認から24時間超」を要確認として表示できる。
-  if (ytIncomplete && cameras.length < FLOOR) {
-    const prev = await fetchDeployedCatalog();
-    if (prev && prev.length) {
-      const prevYt = prev.filter((c) => c.source === "youtube").map(regeocode);
-      const merged = new Map();
-      // 今回取れたYouTube(最新のライブ判定)を優先し、欠けた分だけ前回分で補う
-      for (const c of [...yt, ...prevYt, ...windy]) if (c && !merged.has(c.id)) merged.set(c.id, c);
-      const fb = [...merged.values()];
-      if (fb.length > cameras.length) {
-        console.warn(`⚠ YouTube取得が不完全→今回のYouTube ${yt.length}件に、公開中カタログのYouTube ${prevYt.length}件(再ジオコーディング済み)で欠けを補う（+今回Windy ${windy.length}件）`);
-        cameras = fb;
-      }
-    }
+  const byId = new Map();
+  const add = (list) => { let n = 0; for (const c of list) if (!byId.has(c.id)) { byId.set(c.id, c); n++; } return n; };
+  add(yt); add(windy);
+  // 取得が不完全なときは、今回確認できなかった分だけ公開中カタログで補う（確認できて終了と分かった配信は戻さない）。
+  // 補った分の lastChecked は元のまま残る＝画面側で「最終確認から24時間超」を要確認として表示できる。
+  if (ytIncomplete) {
+    const n = add(prevYt.filter((c) => !checkedIds.has(c.id.replace(/^yt:/, ""))).map(regeocode));
+    console.warn(`⚠ YouTube取得が不完全→今回 ${yt.length}件に、公開中カタログから ${n}件を補う`);
   }
-  // 既存カタログ保護: 0件、またはフォールバックでも回復できず不完全(<FLOOR)なら
-  // デプロイせず exit1 で中止（deploy.yml の後続 upload/deploy をスキップ＝直前の公開カタログを維持）。
-  if (!cameras.length || (ytIncomplete && cameras.length < FLOOR)) {
-    console.error(`✗ ${!cameras.length ? "生成0件" : `YouTube取得が不完全(${cameras.length}件<${FLOOR})`}。既存カタログ保護のためデプロイ中止。`);
+  if (windyIncomplete) { // Windyだけ落ちたときに約1,500件が黙って消えるのを防ぐ。画像が2日以上前のものは停止とみなす既存基準に合わせる
+    const n = add(prevWindy.filter((c) => c.lastChecked && Date.now() - new Date(c.lastChecked).getTime() < 48 * 3600e3));
+    console.warn(`⚠ Windy取得が不完全→今回 ${windy.length}件に、公開中カタログから ${n}件を補う`);
+  }
+  const cameras = [...byId.values()];
+
+  // 既存カタログ保護: 0件、または補っても不完全(<FLOOR)なら、デプロイせず exit1 で中止
+  // （deploy.yml の後続 upload/deploy をスキップ＝直前の公開カタログを維持）。通常は総数≈2,900件。
+  const FLOOR = 2000;
+  if (!cameras.length || ((ytIncomplete || windyIncomplete) && cameras.length < FLOOR)) {
+    console.error(`✗ ${!cameras.length ? "生成0件" : `取得が不完全(${cameras.length}件<${FLOOR})`}。既存カタログ保護のためデプロイ中止。`);
     process.exit(1);
   }
-  if (ytIncomplete) console.warn(`⚠ YouTube取得が不完全だが${cameras.length}件確保→デプロイ続行`);
   const payload={ generatedAt:new Date().toISOString(), count:cameras.length, cameras };
   await writeFile(OUT, JSON.stringify(payload), "utf8");
   console.log(`✓ ${cameras.length}件を ${OUT} に出力`);

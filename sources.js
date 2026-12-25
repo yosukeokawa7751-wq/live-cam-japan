@@ -13,12 +13,13 @@
 //   detailUrl,                      // 外部で開くURL
 //   status: 'live'|'reported'|'unverified'|'checking'|'offline',
 //   note,                           // 稼働状況の補足テキスト
-//   lastChecked                     // Date | null
+//   lastChecked                     // Date | ISO文字列 | null
 // }
 // ============================================================================
 
-import { regionOf, regionBoxes } from "./config.js?v=8";
-import { guessRegion, guessCategory, geocodeTitle } from "./geo.js?v=8";
+import { regionBoxes } from "./config.js?v=9";
+import { guessCategory } from "./geo.js?v=9";
+import { youtubeToCamera, windyToCamera, regionByAddress } from "./cameras.js?v=9";
 
 // ---- 生存プローブ（直リンク画像） -----------------------------------------
 // CORSの影響を受けない <img> 読み込みで死活確認。読めれば稼働、エラー/timeoutで停止。
@@ -46,19 +47,6 @@ export function probeImage(url, timeoutMs = 9000) {
 // YouTube Live
 // ============================================================================
 const YT = "https://www.googleapis.com/youtube/v3";
-
-// 検索が拾うノイズの除外（build-catalog.mjs と同基準）。
-// EXCLUDE_CHANNELS=海外/機種デモ/店内/地震速報専用（正規の地点カメラを持たないch）。
-// EXCLUDE_TITLE_RX=ニュース番組の常時配信（局名では消さず、同局の空港/街カメラは残す）。
-const EXCLUDE_CHANNELS = new Set([
-  "Bristol Parks and Recreation- Maine", "Deerfield Beach Live", "Luxury Island", "Surfline", "Surfers Warehouse",
-  "Waves of the World", "The Hale Pau Hana", "Titahi Bay Surf Cam", "afarTV", "Ozolio Live", "911 Surf Report",
-  "Amazing Taitung 台東就醬玩", "The Surfers View", "NJ Beach Cams", "Scarborough Beach", "AlohaLiveCam",
-  "Venice Vive", "Boston and Maine Live", "Waikiki Aquarium",
-  "Digital Eye Field Lab CTS", "Armchair Traveler", "Earth Now", "もふもふペットCafe", "ウミネコ商店",
-  "株式会社ティーファイブプロジェクト", "JDQ-地震情報",
-]);
-const EXCLUDE_TITLE_RX = /ニュースまとめ|昼のニュース|24H ?NEWS|NEWS LIVE NOW|Japan News Digest|緊急地震速報|地震速報ライブ|WORLD-JAPAN News|最新ニュース|コミックマーケット|待機列/i;
 
 async function ytJson(path, params, key) {
   const usp = new URLSearchParams({ ...params, key });
@@ -122,43 +110,8 @@ async function ytVideosLive(ids, key) {
       id: batch.join(","),
     }, key);
     for (const v of data.items || []) {
-      const live = v?.snippet?.liveBroadcastContent === "live";
-      if (!live) continue; // “動作している(=今ライブ中)”のみ
-      const sn = v.snippet;
-      const title = sn.title || "(無題)";
-      if (EXCLUDE_CHANNELS.has(sn.channelTitle) || EXCLUDE_TITLE_RX.test(title)) continue; // 海外/ニュース/非カメラ除外
-      // 地名推定は title＋channelTitle のみ（descriptionは他カメラ一覧を列挙しがちで誤マッチの元）
-      const text = `${title} ${sn.channelTitle || ""}`;
-      const viewers = v?.liveStreamingDetails?.concurrentViewers;
-      const thumb =
-        sn.thumbnails?.medium?.url || sn.thumbnails?.high?.url || sn.thumbnails?.default?.url || null;
-      const guessed = guessRegion(text);
-      const geo = geocodeTitle(text, guessed); // 座標なしソースを地図に出すための推定位置
-      // 地域は座標から決める（ピン位置と地域フィルタを一致させる。例: 大島→izu）
-      const region = geo ? (regionOf(geo.lat, geo.lng) || guessed) : guessed;
-      // 地域不明かつ日本語タイトル無し＝海外カメラとみなし除外（build-catalog.mjs と同基準）。
-      if (region == null && !/[぀-ヿ一-鿿ー]/.test(title)) continue;
-      cams.push({
-        id: `yt:${v.id}`,
-        source: "youtube",
-        title,
-        place: sn.channelTitle || "",
-        region,
-        category: guessCategory(text),
-        lat: geo?.lat ?? null, lng: geo?.lng ?? null,
-        approxLocation: !!geo,
-        embedType: "iframe",
-        // status.embeddable が false の配信は所有者が埋め込み禁止 → サイト内再生不可（YouTube誘導）
-        embeddable: v?.status?.embeddable !== false,
-        // origin を付けると埋め込み設定エラー(153等)の一部が解消する。
-        embedUrl: `https://www.youtube.com/embed/${v.id}?autoplay=1&mute=1&playsinline=1&origin=${encodeURIComponent(location.origin)}`,
-        imageUrl: null,
-        thumbUrl: thumb,
-        detailUrl: `https://www.youtube.com/watch?v=${v.id}`,
-        status: "live",
-        note: viewers ? `ライブ中・視聴 ${Number(viewers).toLocaleString()}人` : "ライブ配信中",
-        lastChecked: new Date(),
-      });
+      const cam = youtubeToCamera(v);
+      if (cam) cams.push(cam);
     }
   }
   return cams;
@@ -219,56 +172,6 @@ export async function fetchYouTube(settings, onError) {
 // ============================================================================
 const WINDY = "https://api.windy.com/webcams/api/v3/webcams";
 
-function windyCategory(cats = []) {
-  const ids = cats.map((c) => (typeof c === "string" ? c : c.id || "")).join(" ").toLowerCase();
-  if (/(beach|harbor|harbour|sea|coast|island|bay|port)/.test(ids)) return "coast";
-  if (/(mountain|ski|lake|forest|nature|volcano)/.test(ids)) return "mountain";
-  if (/(traffic|highway|road)/.test(ids)) return "road";
-  if (/(city|square|town|landmark|building)/.test(ids)) return "city";
-  if (/(weather|sky)/.test(ids)) return "weather";
-  if (/(river|dam)/.test(ids)) return "river";
-  return "scenery";
-}
-
-function windyToCamera(w) {
-  const loc = w.location || {};
-  const lat = loc.latitude ?? null, lng = loc.longitude ?? null;
-  const player = w.player || {};
-  const hasLive = !!player.live; // 本物のライブ配信を持つか
-  // 埋め込みは player.live を優先、無ければ day（直近24hタイムラプス）。
-  const embedUrl =
-    player.live || player.day || player.month ||
-    (w.webcamId ? `https://webcams.windy.com/webcams/public/embed/player/${w.webcamId}/day` : null);
-  const imgs = w.images || {};
-  const thumb = imgs.current?.preview || imgs.current?.thumbnail || imgs.daylight?.preview || null;
-  // 「active」申告でも画像が2日以上更新されていないものは実質停止（build-catalog.mjs と同基準）
-  const stale = w.lastUpdatedOn && Date.now() - new Date(w.lastUpdatedOn).getTime() > 48 * 3600e3;
-  const active = (w.status || "").toLowerCase() === "active" && !stale;
-  const place = [loc.city, loc.region, loc.country].filter(Boolean).join(", ");
-  const updated = w.lastUpdatedOn ? "・更新 " + new Date(w.lastUpdatedOn).toLocaleString("ja-JP") : "";
-  return {
-    id: `windy:${w.webcamId}`,
-    source: "windy",
-    title: w.title || place || `Webcam ${w.webcamId}`,
-    place,
-    region: regionOf(lat, lng),
-    category: windyCategory(w.categories),
-    lat, lng,
-    hasLive,
-    embedType: "iframe",
-    embedUrl,
-    imageUrl: imgs.current?.preview || null,
-    thumbUrl: thumb,
-    detailUrl: w.urls?.detail || (w.webcamId ? `https://www.windy.com/webcams/${w.webcamId}` : null),
-    // ライブ配信ありは「稼働中」、それ以外（静止画/タイムラプス型）は「稼働(報告)」扱い。
-    status: active ? (hasLive ? "live" : "reported") : "offline",
-    note: active
-      ? (hasLive ? `Windy: ライブ配信${updated}` : `Windy: 稼働中（静止画/タイムラプス）${updated}`)
-      : "Windy: 停止中",
-    lastChecked: w.lastUpdatedOn ? new Date(w.lastUpdatedOn) : null,
-  };
-}
-
 // ブラウザから各地方bbox（＋飛び地）を直接叩く（CORSが通れば最新・通らなければcatchで握りつぶす）。
 // limitは最大50なのでoffsetでページングし、矩形あたり最大500件まで取得する。
 async function windyClientFetch(settings, regions) {
@@ -288,7 +191,7 @@ async function windyClientFetch(settings, regions) {
       const list = data.webcams || [];
       for (const w of list) {
         const c = windyToCamera(w);
-        if (!byId.has(c.id)) byId.set(c.id, c);
+        if (c && !byId.has(c.id)) byId.set(c.id, c);
       }
       if (list.length < 50) break; // この地方はこれ以上ない
     }
@@ -303,7 +206,7 @@ async function windyFromFile() {
   const data = await res.json();
   const list = Array.isArray(data) ? data : data.webcams || [];
   // ファイルが「生のwindyレスポンス」でも「整形済みcamera」でも受ける
-  return list.map((w) => (w.source === "windy" ? w : windyToCamera(w)));
+  return list.map((w) => (w.source === "windy" ? w : windyToCamera(w))).filter(Boolean);
 }
 
 export async function fetchWindy(settings, regions, onError) {
@@ -359,8 +262,8 @@ export async function fetchDirect(onError) {
       source: "direct",
       title: c.title || "(無題カメラ)",
       place: c.place || "",
-      region: c.region || regionOf(lat, lng),
-      category: c.category || guessCategory(`${c.title} ${c.place}`),
+      region: c.region || regionByAddress(c.place, lat, lng), // place は住所（福島県…）。県名があればそれで確定
+      category: c.category || guessCategory(c.title, c.place),
       lat, lng,
       approxLocation: !!c.approxLocation,
       embedType,
@@ -374,6 +277,8 @@ export async function fetchDirect(onError) {
       // 未指定の画像は従来どおり "checking"→クライアントで死活確認。
       status: c.status || (embedType === "image" ? "checking" : "reported"),
       note: [c.note, c.credit && `出典: ${c.credit}`].filter(Boolean).join("／"), // 停止理由など＋出典
+      // 川の防災情報は画像の隣に撮影時刻の入った小さなJSONがある（再生画面で「◯分前に撮影」と出すため）
+      shotInfoUrl: /^https:\/\/cam\.river\.go\.jp\/.+\.jpg$/.test(c.imageUrl || "") ? c.imageUrl.replace(/\.jpg$/, ".json") : null,
       lastChecked: null,
       // 出典・ライセンス表示用
       credit: c.credit || null,

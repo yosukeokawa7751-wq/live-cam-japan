@@ -45,7 +45,6 @@ export const CATEGORIES = [
 // 混ざっても表示には出ない。tools/build-catalog.mjs もこの配列をそのまま使う（単一ソース）。
 //   先頭8件 = 既存（全国キュレーション/伊豆小笠原港湾/外房サーフ）。
 //   以降 = 全国発掘（北海道→沖縄＋河川防災/空港港湾/観光温泉/動物園水族館/サーフ）。
-//   計472件（2026-08に実在＆現在ライブ検証済みを2段階で追加＝第1弾53ch＋第2弾304ch）。
 export const DEFAULT_PLAYLISTS = [
   // --- 既存 ---
   "PLM7jIABwhUkb41KUDAke1x8I0FmTL5Z4s", // 日本全国のライブカメラ（キュレーション）
@@ -707,7 +706,9 @@ export function saveSettings(patch) {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(LS_KEY) || "{}"); } catch (_) { saved = {}; }
   const next = { ...saved, ...patch };
-  localStorage.setItem(LS_KEY, JSON.stringify(next));
+  // 保存できない環境（容量超過・プライベートブラウズ等）でも、画面の操作はその場では効かせる
+  try { localStorage.setItem(LS_KEY, JSON.stringify(next)); }
+  catch (_) { return { ...loadSettings(), ...patch }; }
   return loadSettings();
 }
 

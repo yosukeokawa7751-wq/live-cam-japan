@@ -5,13 +5,13 @@
 
 ## 特徴
 
-- **複数ソース統合**：YouTube Live ＋ Windy Webcams ＋ 自治体/直リンクカメラ
+- **複数ソース統合**：YouTube Live ＋ Windy Webcams ＋ 河川カメラ（川の防災情報）・自治体
 - **「動作している」をブラウザ側で判定**（バックエンド不要）
   | ソース | 取得方法 | 稼働判定 | 必要なもの |
   |---|---|---|---|
   | YouTube Live | Data API でプレイリスト/検索 | `liveStreamingDetails` で **現在ライブ中だけ**採用（確定） | 無料APIキー |
   | Windy Webcams | ビルド時に全国カタログ生成＋playerをiframe埋め込み | `status=active` ＋ 更新時刻（報告ベース） | 無料APIキー |
-  | 河川カメラ（全国約1.1万） | 川の防災情報の公開JSON → `data/cameras.json`（`tools/fetch-river.mjs`・CIで8時間ごと更新） | 画像の全件確認で停止中（代替画像）を除外（報告ベース） | 不要 |
+  | 河川カメラ（全国約1.1万） | 川の防災情報の公開JSON → `data/cameras.json`（`tools/fetch-river.mjs`・CIで8時間ごと更新） | 画像を確認して停止中（代替画像）を除外（報告ベース。全件は約1日1回、間のビルドは停止中だった分だけ再確認） | 不要 |
   | 直リンク/自治体 | `data/cameras.json` | `<img>` の読込成否で死活確認（確定） | 不要 |
 - **地図（Leaflet）＋カードグリッド**、地方/カテゴリ/ソース/キーワードで絞り込み
 - **APIキーはブラウザのlocalStorageにのみ保存**。外部送信なし
@@ -25,6 +25,8 @@ live-cam-japan/
 ├ styles.css          スタイル
 ├ config.js           設定（地方bbox・既定プレイリスト・localStorage）
 ├ sources.js          各ソースの取得＋生存プローブ
+├ cameras.js          YouTube/Windyの応答→共通形式への変換・除外リスト・位置の推定（ブラウザとCIで共用）
+├ geo.js              地名辞書・都道府県の範囲・地方/カテゴリの判定（ブラウザとCIで共用）
 ├ app.js              統合・描画・地図・ライブ判定
 ├ data/
 │  ├ catalog.json     公開用 YouTube/Windy カタログ（CIが生成・リポジトリ上はプレースホルダ）
@@ -42,9 +44,13 @@ ES Modules を使うため `file://` では動きません。静的サーバー�
 
 ```bash
 cd live-cam-japan
-python3 -m http.server 8000
-# → http://localhost:8000
+python3 serve.py              # → http://localhost:8011（このMacからだけ開ける）
+python3 serve.py 8011 --lan   # 同じWi-FiのiPhone/iPadからも確認したいとき
 ```
+
+APIキーが無くても動きます。手元の `data/catalog.json` は空のひな形なので、ローカルでは公開中のカタログを読み、公開サイトと同じ内容を表示します。
+
+JS/CSSを変えたら、`index.html`・`sw.js`・各ファイルの import にある `?v=9` の番号をそろえて上げてください（古いファイルとの混在を防ぐため）。
 
 ## APIキーの取得（どちらも無料）
 
@@ -74,6 +80,7 @@ node tools/fetch-windy.mjs      # → data/windy.json を生成（Node 18+）
 `data/cameras.json` の `cameras` 配列に追記します（`_schema` と `_example_entry` を参照）。
 **捏造データは入れない方針**です。`sourceUrl`（出典）と利用許諾を確認したカメラのみ追加してください。
 `embedType: "image"` の画像は、表示前にブラウザが読み込みテストし、**死んでいれば自動的に隠れます**。
+`place` に県名から始まる住所を書くと、市町村名で検索でき、地方も県名から正しく決まります。
 `id` が `kawabou-` で始まる河川カメラは `tools/fetch-river.mjs` が自動生成するので手で編集しないでください（それ以外の `id` で追加したカメラは自動生成でも保持されます）。
 
 ```json

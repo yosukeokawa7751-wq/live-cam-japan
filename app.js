@@ -1,8 +1,8 @@
 // ============================================================================
 // app.js  ―  統合・描画・地図・ライブ判定
 // ============================================================================
-import { REGIONS, CATEGORIES, loadSettings, saveSettings } from "./config.js?v=8";
-import { fetchYouTube, fetchWindy, fetchDirect, probeImage } from "./sources.js?v=8";
+import { REGIONS, CATEGORIES, DEFAULT_PLAYLISTS, loadSettings, saveSettings } from "./config.js?v=9";
+import { fetchYouTube, fetchWindy, fetchDirect, probeImage } from "./sources.js?v=9";
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -14,12 +14,13 @@ const STALE_MS = 24 * 60 * 60 * 1000;
 // 直リンク画像（河川カメラ等）をモーダルで開いている間の再取得間隔。
 // 川の防災情報の画像は約10分ごと更新・Cache-Control max-age=300 なので、5秒ごとは提供元への過剰負荷だった。
 const IMAGE_REFRESH_MS = 60 * 1000;
+// ローカルで鍵なしのとき、公開中のカタログを読んで公開サイトと同じ状態で確認できるようにする（手元の catalog.json は空のひな形のため）
+const PUBLISHED_CATALOG = "https://yosukeokawa7751-wq.github.io/live-cam-japan/data/catalog.json";
 
 const state = {
   settings: loadSettings(),
   cameras: [],          // 全カメラ
   map: null,
-  markers: new Map(),   // id -> L.marker
   layer: null,          // L.layerGroup
   filters: { q: "", region: "all", category: "all", source: "all", fav: false },
   visibleLimit: CARDS_PER_PAGE,
@@ -29,7 +30,7 @@ const state = {
   catalogGeneratedAt: null,
 };
 
-const SOURCE_LABEL = { youtube: "YouTube", windy: "Windy", direct: "直リンク", catalog: "公開データ" };
+const SOURCE_LABEL = { youtube: "YouTube", windy: "Windy", direct: "河川・自治体", catalog: "公開データ" };
 const STATUS_META = {
   live:       { label: "稼働中",   cls: "ok",   color: "#22c55e" },
   reported:   { label: "稼働(報告)", cls: "rep",  color: "#14b8a6" },
@@ -44,11 +45,11 @@ function initMap() {
   const map = L.map("map", { zoomControl: true, attributionControl: true }).setView([37.8, 137.5], 5);
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
-    attribution: "&copy; OpenStreetMap contributors ｜ Webカメラ: <a href='https://www.windy.com/webcams' target='_blank' rel='noopener'>Windy.com</a> / YouTube",
+    attribution: "&copy; <a href='https://www.openstreetmap.org/copyright' target='_blank' rel='noopener'>OpenStreetMap</a> contributors ｜ カメラ: <a href='https://www.windy.com/webcams' target='_blank' rel='noopener'>Windy.com</a> / YouTube / <a href='https://www.river.go.jp/' target='_blank' rel='noopener'>国土交通省 川の防災情報</a>",
   }).addTo(map);
   // 大量マーカーをまとめるクラスタリング（プラグイン未読込時はlayerGroupにフォールバック）
   state.layer = (typeof L.markerClusterGroup === "function")
-    ? L.markerClusterGroup({ chunkedLoading: true, maxClusterRadius: 50, spiderfyOnMaxZoom: true })
+    ? L.markerClusterGroup({ maxClusterRadius: 50, spiderfyOnMaxZoom: true }) // 分割投入は renderMarkers で行う
     : L.layerGroup();
   state.layer.addTo(map);
   state.map = map;
@@ -98,9 +99,13 @@ function reviveDates(c) { if (c && c.lastChecked) c.lastChecked = new Date(c.las
 // 公開モード: ビルド時生成の静的カタログ（YouTube+Windy）を読む
 async function loadCatalog() {
   // キャッシュバスト（?cb=時刻）で全キャッシュ層を貫通し、常に最新カタログを取得
-  const res = await fetch("./data/catalog.json?cb=" + Date.now(), { cache: "no-store" });
-  if (!res.ok) throw new Error("no catalog");
-  const data = await res.json();
+  const read = async (url) => {
+    const res = await fetch(url + "?cb=" + Date.now(), { cache: "no-store" });
+    if (!res.ok) throw new Error("no catalog");
+    return res.json();
+  };
+  let data = await read("./data/catalog.json");
+  if (isLocalHost() && !(data.cameras || []).length) data = await read(PUBLISHED_CATALOG);
   state.catalogGeneratedAt = data.generatedAt || null;
   return (data.cameras || []).map(reviveDates).map(markStale);
 }
@@ -166,9 +171,11 @@ async function loadAll({ force = false } = {}) {
   }
   state.loading = true;
   state.errors = {};
+  const prev = state.cameras; // 取り直しに失敗した分は、いま出ている内容に戻す
   state.cameras = [];
   state.cacheAge = null;
   state.visibleLimit = CARDS_PER_PAGE;
+  _markerSig = null; // 取り直した座標を必ず反映する
   renderSkeleton();
   setStatusBar("カメラを取得中…");
 
@@ -181,7 +188,8 @@ async function loadAll({ force = false } = {}) {
   const onError = (src, msg) => { state.errors[src] = msg; render(); };
   const jobs = [];
   if (deployed) {
-    jobs.push(loadCatalog().then(merge).catch(() => onError("catalog", "公開カタログ未生成（data/catalog.json）。ローカルは設定でAPIキーを追加")));
+    jobs.push(loadCatalog().then((list) => merge(list.filter((c) => s.enabledSources[c.source] !== false)))
+      .catch(() => onError("catalog", "YouTube・Windyの一覧を読み込めませんでした。通信状況を確認して「更新」を押してください")));
     if (s.enabledSources.direct) jobs.push(fetchDirect(onError).then(merge).catch(() => {}));
   } else {
     if (s.enabledSources.youtube) jobs.push(fetchYouTube(s, onError).then(merge).catch(() => {}));
@@ -190,9 +198,12 @@ async function loadAll({ force = false } = {}) {
   }
 
   await Promise.all(jobs);
+  if (state.errors.catalog) merge(prev.filter((c) => c.source !== "direct"));
+  if (state.errors.direct) merge(prev.filter((c) => c.source === "direct"));
   state.loading = false;
   if (!deployed) writeCache(state.cameras);
   render();
+  if (!force) fitMapToSearch(); // 検索語つきの共有URLで開いたとき（更新ボタンでは今見ている場所を動かさない）
   probeDirectImages();   // 直リンク画像を非同期に死活確認
   // ローカル開発で何も取れなかったときだけ設定（APIキー入力）を促す。
   // 旧実装は「起動0.8秒後に0件なら開く」で、回線が遅いと公開サイトの訪問者にもキー入力画面が出ていた。
@@ -202,6 +213,7 @@ async function loadAll({ force = false } = {}) {
 // 直リンク(image)カメラを順次プローブして status を更新
 async function probeDirectImages() {
   const targets = state.cameras.filter((c) => c.source === "direct" && c.embedType === "image" && c.status === "checking");
+  if (!targets.length) return; // 河川カメラは状態つきで届くので通常は0件（1万件超の再描画を省く）
   const limit = 6; // 同時実行数
   let i = 0;
   async function worker() {
@@ -221,6 +233,7 @@ async function probeDirectImages() {
 // ---- フィルタ＆描画 --------------------------------------------------------
 function visibleCameras() {
   const f = state.filters;
+  const terms = searchKey(f.q).split(/\s+/).filter(Boolean); // 空白区切りは「すべて含む」
   // stale（要確認）は配信が続いている可能性も高い（2026-10の実測で73%は継続中）ので「稼働中のみ」でも残す
   const okStatuses = state.settings.onlyWorking
     ? new Set(["live", "reported", "stale", "checking"])
@@ -231,13 +244,15 @@ function visibleCameras() {
     if (f.source !== "all" && c.source !== f.source) return false;
     if (f.region !== "all" && c.region !== f.region) return false;
     if (f.category !== "all" && c.category !== f.category) return false;
-    if (f.q) {
-      const hay = `${c.title} ${c.place}`.toLowerCase();
-      if (!hay.includes(f.q.toLowerCase())) return false;
+    if (terms.length) {
+      const hay = c._hay ??= searchKey(`${c.title} ${c.place}`);
+      if (!terms.every((t) => hay.includes(t))) return false;
     }
     return true;
   });
 }
+// 全角・半角、大文字・小文字の違いを無視して探す（河川カメラの名称は「１８ｋ００」のような全角が多い）
+function searchKey(s) { return String(s || "").normalize("NFKC").toLowerCase(); }
 
 // stale（要確認のYouTube）は唯一の動画ソースで7割は配信継続中（2026-10実測）なので、静止画中心の reported より前に出す
 function statusRank(s) { return { live: 0, stale: 1, reported: 2, checking: 3, unverified: 4, offline: 5 }[s] ?? 9; }
@@ -347,9 +362,17 @@ function approxJitter(id = "") {
   return [Math.sin(ang) * rad, Math.cos(ang) * rad];
 }
 
+// 1万件超は小分けに載せる（1回で載せるとスマホで画面が固まる）。途中で絞り込みが変わったら残りは捨てる。
+// 以前は markercluster の chunkedLoading に任せていたが、clearLayers しても載せ残しの投入が続き、
+// 「表示30件」なのに地図に数千個のピンが残ることがあった（2026-12-25 に遅い端末相当の条件で再現）。
+const MARKER_BATCH = 2000;
+let _markerRun = 0, _markerSig = null;
 function renderMarkers(cams) {
+  const sig = cams.map((c) => c.id + c.status).join("|");
+  if (sig === _markerSig) return; // 載せるものが同じなら作り直さない（読み込み完了時の重複描画など）
+  _markerSig = sig;
+  const run = ++_markerRun;
   state.layer.clearLayers();
-  state.markers.clear();
   const arr = [];
   for (const cam of cams) {
     if (cam.lat == null || cam.lng == null) continue;
@@ -358,12 +381,16 @@ function renderMarkers(cams) {
     const m = L.marker([lat, lng], { icon: markerIcon(cam.status, cam.approxLocation), title: cam.title + (cam.approxLocation ? "（推定位置）" : "") });
     m.on("click", () => openModal(cam.id));
     arr.push(m);
-    state.markers.set(cam.id, m);
   }
-  // markerClusterGroup は addLayers で一括投入（chunkedLoading が効き、都度の増分クラスタ更新を避ける）。
-  // 素の L.layerGroup は addLayers 非対応なので個別 addTo にフォールバック。
-  if (typeof state.layer.addLayers === "function") state.layer.addLayers(arr);
-  else arr.forEach((m) => m.addTo(state.layer));
+  const step = (i) => {
+    if (run !== _markerRun) return;
+    const part = arr.slice(i, i + MARKER_BATCH);
+    // 素の L.layerGroup（プラグイン未読込時）は addLayers 非対応なので個別に載せる
+    if (typeof state.layer.addLayers === "function") state.layer.addLayers(part);
+    else part.forEach((m) => m.addTo(state.layer));
+    if (i + MARKER_BATCH < arr.length) setTimeout(() => step(i + MARKER_BATCH), 20);
+  };
+  step(0);
 }
 
 // プローブ後など、1件だけ反映（再描画は最終的にrenderで）
@@ -380,19 +407,23 @@ function updateCameraInPlace(cam) {
 let _ytApiReady = null;
 function ensureYTApi() {
   if (_ytApiReady) return _ytApiReady;
-  _ytApiReady = new Promise((resolve) => {
+  // 読み込めなければ false（広告ブロッカーや通信断。以前は待ち続けて黒い画面のままだった）
+  _ytApiReady = new Promise((done) => {
+    const resolve = (ok = true) => { if (!ok) _ytApiReady = null; done(ok); };
     if (window.YT && window.YT.Player) return resolve();
     const prev = window.onYouTubeIframeAPIReady;
     window.onYouTubeIframeAPIReady = () => { try { prev && prev(); } catch (_) {} resolve(); };
     const s = document.createElement("script");
     s.src = "https://www.youtube.com/iframe_api";
+    s.onerror = () => resolve(false);
+    setTimeout(() => { if (!(window.YT && window.YT.Player)) resolve(false); }, 10000);
     document.head.appendChild(s);
   });
   return _ytApiReady;
 }
-function ytFallbackHtml(cam) {
+function ytFallbackHtml(cam, msg = "このカメラは配信者の設定でサイト内再生ができません") {
   return `<div class="player noimg openyt">
-    <div class="ytmsg">このカメラは配信者の設定でサイト内再生ができません</div>
+    <div class="ytmsg">${escapeHtml(msg)}</div>
     <a class="btn primary" href="${escapeAttr(safeUrl(cam.detailUrl))}" target="_blank" rel="noopener">▶ YouTubeで見る ↗</a>
   </div>`;
 }
@@ -400,15 +431,24 @@ function destroyYtPlayer() {
   if (state._ytTimer) { clearTimeout(state._ytTimer); state._ytTimer = null; }
   if (state._ytPlayer) { try { state._ytPlayer.destroy(); } catch (_) {} state._ytPlayer = null; }
 }
-function showYtFallbackInModal(cam) {
+function showYtFallbackInModal(cam, msg) {
   destroyYtPlayer();
   const wrap = $("#modalBody .playerwrap");
-  if (wrap) wrap.innerHTML = ytFallbackHtml(cam);
+  if (wrap) wrap.innerHTML = ytFallbackHtml(cam, msg);
+}
+// 再生がなかなか始まらないとき、プレーヤーは残したまま下に案内を出す。
+// （回線が遅い・自動再生が止められた（iPhoneの低電力モード等）だけなら、待つかタップで見られるため）
+function showYtHint(cam) {
+  const wrap = $("#modalBody .playerwrap");
+  if (!wrap || $("#ythint")) return;
+  wrap.insertAdjacentHTML("afterend", `<p id="ythint" class="ythint">再生が始まらないときは画面をタップするか、<a href="${escapeAttr(safeUrl(cam.detailUrl))}" target="_blank" rel="noopener">YouTubeで見る ↗</a></p>`);
 }
 async function initYtPlayer(cam) {
   const vid = cam.id.replace(/^yt:/, "");
-  await ensureYTApi();
-  if (!$("#modal").classList.contains("open")) return; // 既に閉じられた
+  const token = state._modalToken;
+  const ok = await ensureYTApi();
+  if (token !== state._modalToken) return; // 待つ間に閉じた・別のカメラを開いた
+  if (!ok) { showYtFallbackInModal(cam, "YouTubeの再生機能を読み込めませんでした"); return; }
   const el = document.getElementById("ytplayer");
   if (!el) return;
   let settled = false;
@@ -422,19 +462,21 @@ async function initYtPlayer(cam) {
         if (e.data === YT.PlayerState.PLAYING || e.data === YT.PlayerState.BUFFERING) {
           settled = true;
           if (state._ytTimer) { clearTimeout(state._ytTimer); state._ytTimer = null; }
+          $("#ythint")?.remove();
         }
       },
       onError: () => fail(),
     },
   });
-  // 6秒で再生開始しなければ埋め込み失敗とみなす（error153等でonErrorが出ないケースの保険）
-  state._ytTimer = setTimeout(fail, 6000);
+  // 6秒で再生が始まらなければ案内を出す（error153等でonErrorが出ないケースの保険も兼ねる）
+  state._ytTimer = setTimeout(() => { if (!settled) showYtHint(cam); }, 6000);
 }
 
 // ---- モーダル（埋め込み再生） ----------------------------------------------
 function openModal(id) {
   const cam = state.cameras.find((c) => c.id === id);
   if (!cam) return;
+  state._modalToken = (state._modalToken || 0) + 1; // 開くたびに変わる印（非同期処理が別のカメラの画面に割り込まないように）
   destroyYtPlayer(); // 前回のプレーヤーを掃除
   // 画像更新インターバルも掃除（destroyYtPlayer との対称性。再オープン時のタイマーリーク防止）
   if (state._imgTimer) { clearInterval(state._imgTimer); state._imgTimer = null; }
@@ -470,6 +512,7 @@ function openModal(id) {
       ${cam.place ? `<span class="mplace">${escapeHtml(cam.place)}</span>` : ""}
       ${cam.note ? `<span class="mnote">${escapeHtml(cam.note)}</span>` : ""}
       ${cam.source === "windy" && cam.lastChecked ? `<span class="mnote">🕒 更新 ${relTime(cam.lastChecked)}</span>` : ""}
+      ${cam.shotInfoUrl ? `<span id="shotTime" class="mnote"></span>` : ""}
       ${cam.approxLocation ? `<span class="mnote">📍 地図上の位置は名称からの推定です</span>` : ""}
       ${safeUrl(cam.detailUrl) ? `<a class="ext" href="${escapeAttr(safeUrl(cam.detailUrl))}" target="_blank" rel="noopener">元ページを開く ↗</a>` : ""}
     </div>`;
@@ -481,6 +524,7 @@ function openModal(id) {
   if (mf) mf.addEventListener("click", () => {
     toggleFav(cam.id);
     const on = isFav(cam.id);
+    if (state.filters.fav) render(); else syncCardFav(cam.id); // 背後の一覧の★にも反映
     mf.classList.toggle("on", on);
     mf.setAttribute("aria-pressed", String(on));
     mf.textContent = on ? "★ お気に入り" : "☆ お気に入り";
@@ -489,13 +533,40 @@ function openModal(id) {
   // 直リンク画像は開いている間 IMAGE_REFRESH_MS ごとに更新（提供元の更新周期に合わせ、過剰に取りに行かない）
   if (cam.embedType === "image") {
     const img = $("#liveImg");
+    img.addEventListener("error", () => { img.hidden = true; $("#modalBody .playerwrap").dataset.msg = "画像を取得できませんでした"; });
+    img.addEventListener("load", () => { img.hidden = false; delete $("#modalBody .playerwrap")?.dataset.msg; });
+    showShotTime(cam);
     state._imgTimer = setInterval(() => {
+      if (document.hidden) return; // 見ていない間は取りに行かない
+      showShotTime(cam);
       const base = cam.imageUrl.split("?")[0];
       const q = cam.imageUrl.includes("?") ? cam.imageUrl.split("?")[1] + "&" : "";
       img.src = `${base}?${q}_lcj=${Date.now()}`;
     }, IMAGE_REFRESH_MS);
   }
 }
+// 河川カメラの撮影時刻（提供元のJSON）を再生画面に出す。取れない・時刻が無いカメラでは何も出さない
+async function showShotTime(cam) {
+  if (!cam.shotInfoUrl) return;
+  const token = state._modalToken;
+  try {
+    const res = await fetch(cam.shotInfoUrl, { cache: "no-cache" });
+    const t = new Date((await res.json()).create_time || NaN);
+    const el = $("#shotTime");
+    if (token !== state._modalToken || !el || isNaN(t)) return;
+    el.textContent = `📷 撮影 ${t.toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}（${relTime(t)}）`;
+  } catch (_) {}
+}
+// 一覧のカードの★を、お気に入りの状態に合わせる（作り直さないのでフォーカスも保たれる）
+function syncCardFav(id) {
+  const b = $(`.card[data-id="${cssEscape(id)}"] .favbtn`);
+  if (!b) return;
+  const on = isFav(id);
+  b.classList.toggle("on", on);
+  b.setAttribute("aria-pressed", String(on));
+  b.textContent = on ? "★" : "☆";
+}
+
 // 開いているダイアログ内に Tab フォーカスを閉じ込める（背後の要素へ抜けさせない）
 function trapTab(e) {
   const dlg = $("#modal").classList.contains("open") ? $("#modal .dialog")
@@ -513,6 +584,7 @@ function trapTab(e) {
 
 function closeModal() {
   $("#modal").classList.remove("open");
+  state._modalToken = (state._modalToken || 0) + 1; // 読み込み途中の処理を無効にする
   destroyYtPlayer();
   $("#modalBody").innerHTML = "";
   if (state._imgTimer) { clearInterval(state._imgTimer); state._imgTimer = null; }
@@ -526,7 +598,8 @@ function closeModal() {
 function openSettings() {
   const s = state.settings;
   $("#setYt").value = s.youtubeApiKey || "";
-  $("#setYtPlaylists").value = (s.youtubePlaylists || []).join(", ");
+  const defaults = new Set(DEFAULT_PLAYLISTS); // 既定分は出さない（保存すると古い既定リストが固定されてしまうため）
+  $("#setYtPlaylists").value = (s.youtubePlaylists || []).filter((x) => !defaults.has(x)).join(", ");
   $("#setYtSearch").checked = !!s.youtubeSearchEnabled;
   $("#setWindy").value = s.windyApiKey || "";
   $("#setWindyClient").checked = !!s.windyClientFetch;
@@ -581,6 +654,12 @@ function applyFilter() {
   render();
   syncHash();
 }
+// 検索したら、見つかったカメラが入る範囲へ地図を動かす（一覧に出ているのに地図では見えない、を防ぐ）
+function fitMapToSearch() {
+  if (!state.map || !state.filters.q.trim()) return;
+  const pts = visibleCameras().filter((c) => c.lat != null && c.lng != null).map((c) => [c.lat, c.lng]);
+  if (pts.length) state.map.flyToBounds(L.latLngBounds(pts), { padding: [30, 30], maxZoom: 13, duration: 0.6 });
+}
 // 全フィルタを初期化してコントロール値も同期（空状態の「絞り込みをクリア」から）
 function clearFilters() {
   state.filters = { q: "", region: "all", category: "all", source: "all", fav: false };
@@ -608,12 +687,15 @@ function syncHash() {
 // URLハッシュ→フィルタ＆コントロールへ反映（buildFilters後に呼ぶ）
 function applyHashToUI() {
   const p = new URLSearchParams(location.hash.slice(1));
-  const f = state.filters;
-  if (p.get("r")) f.region = p.get("r");
-  if (p.get("c")) f.category = p.get("c");
-  if (p.get("s")) f.source = p.get("s");
-  if (p.get("q")) f.q = p.get("q");
-  if (p.get("fav") === "1") f.fav = true;
+  // 知らない値は「すべて」に戻す（壊れた共有URLで0件・選択欄が空白になるのを防ぐ）
+  const pick = (key, ids) => (ids.includes(p.get(key)) ? p.get(key) : "all");
+  const f = state.filters = {
+    region: pick("r", REGIONS.map((r) => r.id)),
+    category: pick("c", CATEGORIES.map((c) => c.id)),
+    source: pick("s", ["youtube", "windy", "direct"]),
+    q: p.get("q") || "",
+    fav: p.get("fav") === "1",
+  };
   $("#fRegion").value = f.region;
   $("#fCategory").value = f.category;
   $("#fSource").value = f.source;
@@ -640,7 +722,7 @@ function wireUI() {
   $("#fSearch").addEventListener("input", (e) => {
     state.filters.q = e.target.value;
     clearTimeout(_searchT);
-    _searchT = setTimeout(applyFilter, 220); // デバウンス（大量マーカー再構築の連発を防ぐ）
+    _searchT = setTimeout(() => { applyFilter(); fitMapToSearch(); }, 220); // デバウンス（大量マーカー再構築の連発を防ぐ）
   });
   $("#fOnlyWorking").addEventListener("change", (e) => {
     state.settings = saveSettings({ onlyWorking: e.target.checked });
@@ -669,15 +751,8 @@ function wireUI() {
     if (fav) {
       e.stopPropagation();
       toggleFav(fav.dataset.fav);
-      if (state.filters.fav) {
-        render(); // ★フィルタON時は表示集合が変わるので全描画
-      } else {
-        // 集合不変: 押した★の見た目だけその場更新（全カード再生成＋マーカー再構築を回避し、フォーカスも維持）
-        const on = isFav(fav.dataset.fav);
-        fav.classList.toggle("on", on);
-        fav.setAttribute("aria-pressed", String(on));
-        fav.textContent = on ? "★" : "☆";
-      }
+      // ★フィルタON時は表示集合が変わるので全描画。OFFなら押した★の見た目だけ更新
+      if (state.filters.fav) render(); else syncCardFav(fav.dataset.fav);
       return;
     }
     if (e.target.closest("#moreBtn")) {
@@ -692,9 +767,18 @@ function wireUI() {
     if (card && !card.classList.contains("skel")) openModal(card.dataset.id);
   });
   $("#grid").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { const card = e.target.closest(".card"); if (card && !card.classList.contains("skel")) openModal(card.dataset.id); }
+    // カード自体にフォーカスがあるときだけ開く（★ボタン上の Enter で再生画面まで開いていた）
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches(".card[data-id]")) { e.preventDefault(); openModal(e.target.dataset.id); }
   });
   $("#fOnlyWorking").checked = state.settings.onlyWorking;
+  // 開いたままのタブに共有URLを貼り付けたときも反映する（自分で書き換える replaceState では発火しない）
+  window.addEventListener("hashchange", () => {
+    if (state.map) state.map.setView([37.8, 137.5], 5); // 地方・検索語があれば、このあとそこへ寄せる
+    applyHashToUI();
+    state.visibleLimit = CARDS_PER_PAGE;
+    render();
+    fitMapToSearch();
+  });
 }
 
 // ---- エスケープ ------------------------------------------------------------
