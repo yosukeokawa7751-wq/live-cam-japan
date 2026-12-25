@@ -265,7 +265,7 @@
    {"id":"road-takayama-30410030","title":"飛騨谷橋南（国道41号）","place":"岐阜県下呂市","lat":35.7188,"lng":137.1832,"approx":true,"image":"https://www.cbr.mlit.go.jp/takayama/cctv/cctv_img/30410030.jpg"},
    {"id":"road-takayama-30410020","title":"地蔵野洞門北（国道41号）","place":"岐阜県下呂市金山町中切","lat":35.6899,"lng":137.1706,"approx":true,"image":"https://www.cbr.mlit.go.jp/takayama/cctv/cctv_img/30410020.jpg"}
   ]},
-  {"key":"aomori","category":"road","credit":"国土交通省 青森河川国道事務所","page":"https://www.thr.mlit.go.jp/aomori/road/cctv/index.html","placeholders":[],"cams":[
+  {"key":"aomori","category":"road","credit":"国土交通省 青森河川国道事務所","page":"https://www.thr.mlit.go.jp/aomori/road/cctv/index.html","placeholders":[13913],"cams":[
    {"id":"road-aomori-001","title":"矢立峠（国道7号）","place":"青森県平川市碇ヶ関","lat":40.4212,"lng":140.6266,"approx":true,"image":"https://www2.thr.mlit.go.jp/aomori/roadcctv/001.jpg"},
    {"id":"road-aomori-014","title":"碇ヶ関踏田切（国道7号）","place":"青森県平川市碇ヶ関","lat":40.4334,"lng":140.6265,"approx":true,"image":"https://www2.thr.mlit.go.jp/aomori/roadcctv/014.jpg"},
    {"id":"road-aomori-067","title":"西碇ヶ関（国道7号）","place":"青森県平川市碇ヶ関","lat":40.4334,"lng":140.6265,"approx":true,"image":"https://www2.thr.mlit.go.jp/aomori/roadcctv/067.jpg"},

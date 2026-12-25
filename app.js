@@ -1,8 +1,8 @@
 // ============================================================================
 // app.js  ―  統合・描画・地図・ライブ判定
 // ============================================================================
-import { REGIONS, CATEGORIES, DEFAULT_PLAYLISTS, loadSettings, saveSettings } from "./config.js?v=10";
-import { fetchYouTube, fetchWindy, fetchDirect, probeImage, latestImage } from "./sources.js?v=10";
+import { REGIONS, CATEGORIES, DEFAULT_PLAYLISTS, loadSettings, saveSettings } from "./config.js?v=11";
+import { fetchYouTube, fetchWindy, fetchDirect, probeImage, latestImage } from "./sources.js?v=11";
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));

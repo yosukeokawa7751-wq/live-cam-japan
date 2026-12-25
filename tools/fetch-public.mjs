@@ -57,6 +57,8 @@ const OFF_NOTE = {
   placeholder: "提供元で調整中（カメラ停止・保守中の可能性）",
 };
 
+const UNCHECKED_NOTE = "自動確認ができていないカメラ（画像が古い場合があります）";
+
 // それぞれ { status, note?, …上書きする項目 } を返す。確認できなければ例外を投げる（＝前回の判定を引き継ぐ）
 async function checkImage(cam, group) {
   let res = await request(cam.image, "HEAD");
@@ -138,8 +140,9 @@ async function main() {
   const cameras = jobs.sort((a, b) => order.get(a.cam.id) - order.get(b.cam.id)).map(({ g, cam, r }) => {
     if (r) return toCamera(cam, g, r);
     const p = prev.get(cam.id); // 確認できなかった分は前回の判定と画像。前回も無ければ、URLが決まっているものだけ載せる
-    if (p) return toCamera(cam, g, { status: p.status, ...(p.note ? { note: p.note } : {}), imageUrl: p.imageUrl, detailUrl: p.detailUrl, ...(p.shotAt ? { shotAt: p.shotAt } : {}), ...(p.latestPage ? { latestPage: p.latestPage } : {}) });
-    return cam.image ? toCamera(cam, g, { status: "reported" }) : null;
+    // 栃木県と倉吉は海外からの接続を断るため（HTTP 403）、CI からはいつも確認できない。そのことを画面にも出す
+    if (p) return toCamera(cam, g, { status: p.status, note: p.status === "offline" ? p.note : UNCHECKED_NOTE, imageUrl: p.imageUrl, detailUrl: p.detailUrl, ...(p.shotAt ? { shotAt: p.shotAt } : {}), ...(p.latestPage ? { latestPage: p.latestPage } : {}) });
+    return cam.image ? toCamera(cam, g, { status: "reported", note: UNCHECKED_NOTE }) : null;
   }).filter(Boolean);
 
   const off = cameras.filter((c) => c.status === "offline");
