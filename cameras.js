@@ -5,12 +5,13 @@
 // 以前は両ファイルに同じ変換と除外リストを写して持っており、片方だけ直す事故が起きやすかった。
 // DOM 非依存の純ロジック。
 // ============================================================================
-import { regionOf } from "./config.js?v=11";
-import { guessRegion, guessCategory, geocodeTitle, prefOf, regionOfEnglishPref } from "./geo.js?v=11";
+import { regionOf } from "./config.js?v=12";
+import { guessRegion, guessCategory, geocodeTitle, prefOf, regionOfEnglishPref } from "./geo.js?v=12";
 
 // ---- 除外（検索が拾うノイズ） ----------------------------------------------
 // ・EXCLUDE_CHANNELS: 海外カメラ/機種デモ/店内/地震速報専用 等（正規の地点カメラを持たないチャンネルだけ）。
-// ・EXCLUDE_TITLE_RX: ニュース番組の常時配信と、国内局が流す海外の映像。局名では消さない（同じ局の空港/街カメラを残すため）。
+// ・EXCLUDE_TITLE_RX: ニュース番組の常時配信・報道の中継と録画・国内局が流す海外の映像など。局名では消さない（同じ局の空港/街カメラを残すため）。
+//   「会見」だけでは消さない（鳥取県南部町の地名「会見（あいみ）」があるため）。
 const EXCLUDE_CHANNELS = new Set([
   // 海外（日本サイトに不要・検索流入）
   "Bristol Parks and Recreation- Maine", "Deerfield Beach Live", "Luxury Island", "Surfline", "Surfers Warehouse",
@@ -19,13 +20,15 @@ const EXCLUDE_CHANNELS = new Set([
   "Venice Vive", "Boston and Maine Live", "Waikiki Aquarium",
   // カメラ機種デモ・総集編巡回・店内/ペット（特定地点でない）
   "Digital Eye Field Lab CTS", "Armchair Traveler", "Earth Now", "もふもふペットCafe", "ウミネコ商店",
-  "dakeのハムスター", "笑にゃんこ王国チャンネル", "黃人",
+  "dakeのハムスター", "笑にゃんこ王国チャンネル", "黃人", "栃木ペットセンター",
+  // 音楽の配信（映像は飾り）
+  "Harbor Lights Jazz",
   // 鉄道ゲームの画面配信（実在しない路線・駅。実写ではない）
   "おくたま / Train Games",
   // 地震速報専用（カメラではない）
   "株式会社ティーファイブプロジェクト", "JDQ-地震情報",
 ]);
-const EXCLUDE_TITLE_RX = /ニュースまとめ|昼のニュース|24H ?NEWS|NEWS LIVE NOW|Japan News Digest|緊急地震速報|地震速報ライブ|WORLD-JAPAN News|最新ニュース|コミックマーケット|待機列|ニュース(?:LIVE|ライブ|クリップ|24)|気になるニュース|熱帯アマゾン|#ブラジル|^\W*猫カメラ$/i;
+const EXCLUDE_TITLE_RX = /ニュースまとめ|昼のニュース|24H ?NEWS|NEWS LIVE NOW|Japan News Digest|緊急地震速報|地震速報ライブ|WORLD-JAPAN News|最新ニュース|コミックマーケット|待機列|ニュース(?:LIVE|ライブ|クリップ|24)|気になるニュース|熱帯アマゾン|#ブラジル|^\W*猫カメラ$|【速報】|【リプレイ】|記者会見|大臣会見|\(\d{4}年\d{1,2}月\d{1,2}日\) ?ANN\/テレ朝|茶話会/i;
 
 // ---- 位置 ------------------------------------------------------------------
 // 名称から位置と地方を推定する。県名が書いてあれば地方はそれで確定し、座標もその県の中に限る。

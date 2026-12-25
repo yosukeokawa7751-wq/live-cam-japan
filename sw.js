@@ -5,10 +5,10 @@
 //       → コード更新が即反映され「古いキャッシュで動く」問題を起こさない。
 // 対象: 同一オリジンのGETのみ。YouTube/Windy/地図タイル等の外部は素通し。
 // ============================================================================
-const CACHE = "lcj-shell-v11";
+const CACHE = "lcj-shell-v12";
 const SHELL = [
-  "./", "./index.html", "./styles.css?v=11",
-  "./app.js?v=11", "./config.js?v=11", "./sources.js?v=11", "./cameras.js?v=11", "./geo.js?v=11",
+  "./", "./index.html", "./styles.css?v=12",
+  "./app.js?v=12", "./config.js?v=12", "./sources.js?v=12", "./cameras.js?v=12", "./geo.js?v=12",
   "./manifest.webmanifest", "./icon.svg",
 ];
 

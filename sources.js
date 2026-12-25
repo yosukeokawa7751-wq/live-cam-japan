@@ -17,9 +17,9 @@
 // }
 // ============================================================================
 
-import { regionBoxes } from "./config.js?v=11";
-import { guessCategory } from "./geo.js?v=11";
-import { youtubeToCamera, windyToCamera, regionByAddress, parseVolcamPage } from "./cameras.js?v=11";
+import { regionBoxes } from "./config.js?v=12";
+import { guessCategory } from "./geo.js?v=12";
+import { youtubeToCamera, windyToCamera, regionByAddress, parseVolcamPage } from "./cameras.js?v=12";
 
 // ---- 生存プローブ（直リンク画像） -----------------------------------------
 // CORSの影響を受けない <img> 読み込みで死活確認。読めれば稼働、エラー/timeoutで停止。
