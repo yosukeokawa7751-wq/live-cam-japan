@@ -2,10 +2,10 @@ name: Build catalog & Deploy to Pages
 
 on:
   schedule:
-    - cron: "0 */8 * * *"   # 8時間ごとに更新（564再生リスト×2ページ＋16検索≈2,700ユニット/回×3回/日≈8,100/日・無料枠1万内）。Windyは別枠
+    - cron: "0 */8 * * *"   # 8時間ごとに更新（YouTubeは約2,800〜3,300ユニット/回×3回/日≈8,900/日の見積もり・無料枠1万内。実際の使用量はビルドのログに出る）。Windyは別枠
   push:
     branches: [main]
-    paths-ignore:           # ドキュメントのみの更新ではカタログ再ビルド(≈2,700ユニット)を走らせない
+    paths-ignore:           # ドキュメントのみの更新ではカタログ再ビルド(≈3,000ユニット)を走らせない
       - '**/*.md'
   workflow_dispatch:        # 手動実行も可
     inputs:
@@ -51,6 +51,13 @@ jobs:
         # timeout-minutes はその保険（時間切れと continue-on-error の組合せは公式文書に明記がないため主にしない）。
         timeout-minutes: 20
         run: timeout 15m node tools/fetch-river.mjs
+
+      # 国・県の静止画カメラ（道路・灯台・火山・国立公園など。登録簿は tools/public-cams.json・鍵不要）の状態を確かめ、data/public.json を最新化。
+      # 約700件で1分弱。半分以上が確認できなければ書き込まずに終わるので、リポジトリの取得済みデータをそのまま配信する。
+      - name: Refresh public cameras (falls back to the committed snapshot on failure)
+        continue-on-error: true
+        timeout-minutes: 10
+        run: timeout 8m node tools/fetch-public.mjs
 
       - uses: actions/configure-pages@v6
         with:

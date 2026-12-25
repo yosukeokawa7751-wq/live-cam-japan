@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>全国 動作中ライブカメラ｜Live Cam Japan</title>
-  <meta name="description" content="全国の「今まさに動作している」ライブカメラだけを集めて表示。YouTube Live・Windy・国土交通省「川の防災情報」の河川カメラを、動いているか確認したうえで地図と一覧にまとめています。">
+  <meta name="description" content="全国の「今まさに動作している」ライブカメラだけを集めて表示。YouTube Live・Windy・国や県が公開する河川・道路・灯台・火山のカメラを、動いているか確認したうえで地図と一覧にまとめています。">
   <meta name="theme-color" content="#0b1220">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -13,7 +13,7 @@
         integrity="sha256-YU3qCpj/P06tdPBJGPax0bm6Q1wltfwjsho5TR4+TYc=" crossorigin="">
   <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css"
         integrity="sha256-YSWCMtmNZNwqex4CEw1nQhvFub2lmU7vcCKP+XVwwXA=" crossorigin="">
-  <link rel="stylesheet" href="./styles.css?v=9">
+  <link rel="stylesheet" href="./styles.css?v=10">
 </head>
 <body>
   <header class="topbar">
@@ -32,7 +32,7 @@
         <option value="all">全ソース</option>
         <option value="youtube">YouTube</option>
         <option value="windy">Windy</option>
-        <option value="direct">河川・自治体</option>
+        <option value="direct">公共カメラ（河川・道路・海・火山）</option>
       </select>
       <label class="toggle"><input id="fOnlyWorking" type="checkbox" checked> 稼働中のみ</label>
       <button id="fFav" class="btn ghost" aria-pressed="false" title="お気に入りのみ表示">★</button>
@@ -99,7 +99,7 @@
           <legend>表示するソース</legend>
           <label class="inline"><input id="setSrcYt" type="checkbox" checked> YouTube Live</label>
           <label class="inline"><input id="setSrcWindy" type="checkbox" checked> Windy</label>
-          <label class="inline"><input id="setSrcDirect" type="checkbox" checked> 河川・自治体（data/cameras.json）</label>
+          <label class="inline"><input id="setSrcDirect" type="checkbox" checked> 公共カメラ（河川・道路・灯台・火山・国立公園）</label>
         </fieldset>
 
         <button id="settingsSave" class="btn primary wide">保存して再取得</button>
@@ -118,7 +118,7 @@
       document.write('<script src="./config.local.js?cb=' + Date.now() + '"><\/script>');
     }
   </script>
-  <script type="module" src="./app.js?v=9"></script>
+  <script type="module" src="./app.js?v=10"></script>
   <!-- PWA: Service Worker（ネットワーク優先・オフライン時のみキャッシュ） -->
   <script>
     if ("serviceWorker" in navigator) {

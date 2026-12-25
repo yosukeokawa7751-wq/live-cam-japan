@@ -5,13 +5,14 @@
 
 ## 特徴
 
-- **複数ソース統合**：YouTube Live ＋ Windy Webcams ＋ 河川カメラ（川の防災情報）・自治体
+- **複数ソース統合**：YouTube Live ＋ Windy Webcams ＋ 国・自治体の公共カメラ（河川・道路・灯台・火山・国立公園）
 - **「動作している」をブラウザ側で判定**（バックエンド不要）
   | ソース | 取得方法 | 稼働判定 | 必要なもの |
   |---|---|---|---|
   | YouTube Live | Data API でプレイリスト/検索 | `liveStreamingDetails` で **現在ライブ中だけ**採用（確定） | 無料APIキー |
   | Windy Webcams | ビルド時に全国カタログ生成＋playerをiframe埋め込み | `status=active` ＋ 更新時刻（報告ベース） | 無料APIキー |
   | 河川カメラ（全国約1.1万） | 川の防災情報の公開JSON → `data/cameras.json`（`tools/fetch-river.mjs`・CIで8時間ごと更新） | 画像を確認して停止中（代替画像）を除外（報告ベース。全件は約1日1回、間のビルドは停止中だった分だけ再確認） | 不要 |
+  | 道路・灯台・火山・国立公園など（約700） | 登録簿 `tools/public-cams.json` → `data/public.json`（`tools/fetch-public.mjs`・CIで8時間ごと更新） | 画像の更新時刻と大きさを確認し、更新が止まったもの・「調整中」の画像を除外（報告ベース） | 不要 |
   | 直リンク/自治体 | `data/cameras.json` | `<img>` の読込成否で死活確認（確定） | 不要 |
 - **地図（Leaflet）＋カードグリッド**、地方/カテゴリ/ソース/キーワードで絞り込み
 - **APIキーはブラウザのlocalStorageにのみ保存**。外部送信なし
@@ -31,10 +32,14 @@ live-cam-japan/
 ├ data/
 │  ├ catalog.json     公開用 YouTube/Windy カタログ（CIが生成・リポジトリ上はプレースホルダ）
 │  ├ cameras.json     河川カメラ（fetch-river.mjs が生成）＋直リンク/自治体カタログ（自分で追記）
+│  ├ public.json      道路・灯台・火山・国立公園などのカメラ（fetch-public.mjs が生成）
 │  └ windy.json       fetch-windy.mjs が生成（初期は空）
 └ tools/
    ├ build-catalog.mjs 公開用カタログ生成（CIで実行・Node）
    ├ fetch-river.mjs   全国の河川カメラ取得（川の防災情報・鍵不要・Node）
+   ├ fetch-public.mjs  国・県の静止画カメラの状態確認（鍵不要・Node）
+   ├ public-cams.json  ↑の登録簿（人が手で直すファイル）
+   ├ youtube-seeds.json 自治体が位置つきで公開しているYouTube配信（毎回の確認対象に入れる）
    └ fetch-windy.mjs   Windy全国カタログ生成（Node）
 ```
 
@@ -50,7 +55,7 @@ python3 serve.py 8011 --lan   # 同じWi-FiのiPhone/iPadからも確認した�
 
 APIキーが無くても動きます。手元の `data/catalog.json` は空のひな形なので、ローカルでは公開中のカタログを読み、公開サイトと同じ内容を表示します。
 
-JS/CSSを変えたら、`index.html`・`sw.js`・各ファイルの import にある `?v=9` の番号をそろえて上げてください（古いファイルとの混在を防ぐため）。
+JS/CSSを変えたら、`index.html`・`sw.js`・各ファイルの import にある `?v=10` の番号をそろえて上げてください（古いファイルとの混在を防ぐため）。
 
 ## APIキーの取得（どちらも無料）
 
@@ -74,6 +79,15 @@ JS/CSSを変えたら、`index.html`・`sw.js`・各ファイルの import に�
 export WINDY_API_KEY=あなたのキー
 node tools/fetch-windy.mjs      # → data/windy.json を生成（Node 18+）
 ```
+
+## 道路・灯台・火山などの公共カメラ
+
+`tools/public-cams.json` が登録簿です。直したら `node tools/fetch-public.mjs`（約40秒）で `data/public.json` を作り直します。
+
+- 載せているのは **出典を書けば使えると提供元が明記しているもの**だけ（公共データ利用規約 第1.0版・CC BY など）。国土交通省の国道事務所・気象庁・海上保安庁・環境省・栃木県。
+- 載せていない主な提供元（2026-12-25 確認）: 道路情報提供システム（国交省）・青森県みち情報＝無断転載や画像への直接リンクが不可／にいがたLIVEカメラ・静岡県・仙台市など＝利用条件の記載が見つからない（載せるには提供元の許可が必要）／京丹後市など＝画像が http のみで、https のこのサイトには表示できない。
+- 道路カメラは提供元が座標を公開していないため、多くは地名からの推定位置です（`approx: true`・点線のピン）。場所を特定できなかった14台は座標なし（一覧にだけ出る）。
+- 火山カメラは画像名が約2分ごとに変わるので、表示するときに気象庁のページから最新の画像名を引きます（`sources.js` の `latestImage`）。
 
 ## 自治体/直リンクカメラを追加する
 

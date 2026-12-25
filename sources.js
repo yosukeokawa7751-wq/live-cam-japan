@@ -17,9 +17,9 @@
 // }
 // ============================================================================
 
-import { regionBoxes } from "./config.js?v=9";
-import { guessCategory } from "./geo.js?v=9";
-import { youtubeToCamera, windyToCamera, regionByAddress } from "./cameras.js?v=9";
+import { regionBoxes } from "./config.js?v=10";
+import { guessCategory } from "./geo.js?v=10";
+import { youtubeToCamera, windyToCamera, regionByAddress, parseVolcamPage } from "./cameras.js?v=10";
 
 // ---- 生存プローブ（直リンク画像） -----------------------------------------
 // CORSの影響を受けない <img> 読み込みで死活確認。読めれば稼働、エラー/timeoutで停止。
@@ -241,19 +241,21 @@ export async function fetchWindy(settings, regions, onError) {
 }
 
 // ============================================================================
-// 直リンク / 自治体 など（data/cameras.json）
+// 公共カメラ（data/cameras.json＝河川＋手動登録、data/public.json＝道路・灯台・火山・国立公園など）
 // ============================================================================
 export async function fetchDirect(onError) {
-  let raw;
-  try {
-    const res = await fetch("./data/cameras.json", { cache: "no-store" });
+  const read = async (file) => {
+    const res = await fetch(`./data/${file}`, { cache: "no-store" });
     if (!res.ok) throw new Error(String(res.status));
-    raw = await res.json();
-  } catch (e) {
-    onError?.("direct", "data/cameras.json を読めませんでした");
-    return [];
-  }
-  const list = (raw.cameras || raw || []).filter((c) => c && (c.imageUrl || c.embedUrl));
+    const raw = await res.json();
+    return raw.cameras || raw || [];
+  };
+  // 片方が読めなくても、もう片方は表示する
+  const files = ["cameras.json", "public.json"];
+  const got = await Promise.allSettled(files.map(read));
+  const missing = files.filter((_, i) => got[i].status === "rejected");
+  if (missing.length) onError?.("direct", `${missing.map((f) => `data/${f}`).join("・")} を読めませんでした`);
+  const list = got.flatMap((g) => g.value || []).filter((c) => c && (c.imageUrl || c.embedUrl));
   return list.map((c, i) => {
     const lat = c.lat ?? null, lng = c.lng ?? null;
     const embedType = c.embedType || (c.imageUrl ? "image" : "iframe");
@@ -279,10 +281,29 @@ export async function fetchDirect(onError) {
       note: [c.note, c.credit && `出典: ${c.credit}`].filter(Boolean).join("／"), // 停止理由など＋出典
       // 川の防災情報は画像の隣に撮影時刻の入った小さなJSONがある（再生画面で「◯分前に撮影」と出すため）
       shotInfoUrl: /^https:\/\/cam\.river\.go\.jp\/.+\.jpg$/.test(c.imageUrl || "") ? c.imageUrl.replace(/\.jpg$/, ".json") : null,
+      latestPage: c.latestPage || null, // 画像名が変わり続けるカメラ（火山）の、最新の画像名が載っているページ
+      shotAt: c.shotAt || null,         // ビルド時点で分かっている撮影時刻（国立公園など）
       lastChecked: null,
       // 出典・ライセンス表示用
       credit: c.credit || null,
       sourceUrl: c.sourceUrl || c.detailUrl || null,
     };
   });
+}
+
+// 火山カメラの最新画像 { url, shotAt } を引く。提供元は約2分ごとの更新で、ページは10分キャッシュされる。
+// 同じカメラを続けて開いても取りに行きすぎないよう、結果は2分だけ使い回す。取れなければ null。
+const LATEST_TTL_MS = 2 * 60 * 1000;
+const _latest = new Map(); // latestPage → { t, p }
+export function latestImage(cam) {
+  if (!cam.latestPage) return Promise.resolve(null);
+  const hit = _latest.get(cam.latestPage);
+  if (hit && Date.now() - hit.t < LATEST_TTL_MS) return hit.p;
+  const p = fetch(cam.latestPage, { cache: "no-cache" })
+    .then((r) => (r.ok ? r.text() : ""))
+    .then((html) => parseVolcamPage(html, cam.latestPage))
+    .catch(() => null);
+  _latest.set(cam.latestPage, { t: Date.now(), p });
+  p.then((v) => { if (!v) _latest.delete(cam.latestPage); }); // 失敗は覚えない（次に開いたときに取り直す）
+  return p;
 }

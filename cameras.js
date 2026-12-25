@@ -5,8 +5,8 @@
 // 以前は両ファイルに同じ変換と除外リストを写して持っており、片方だけ直す事故が起きやすかった。
 // DOM 非依存の純ロジック。
 // ============================================================================
-import { regionOf } from "./config.js?v=9";
-import { guessRegion, guessCategory, geocodeTitle, prefOf, regionOfEnglishPref } from "./geo.js?v=9";
+import { regionOf } from "./config.js?v=10";
+import { guessRegion, guessCategory, geocodeTitle, prefOf, regionOfEnglishPref } from "./geo.js?v=10";
 
 // ---- 除外（検索が拾うノイズ） ----------------------------------------------
 // ・EXCLUDE_CHANNELS: 海外カメラ/機種デモ/店内/地震速報専用 等（正規の地点カメラを持たないチャンネルだけ）。
@@ -49,15 +49,19 @@ export function regionByAddress(addr, lat, lng) {
 }
 
 // ---- YouTube ---------------------------------------------------------------
+// 載せない配信か。取得に失敗したときに前回公開分で補う場合（build-catalog.mjs）も、これを通して除外済みのものが戻らないようにする。
+export function isExcludedYoutube(title, channel, region) {
+  if (EXCLUDE_CHANNELS.has(channel) || EXCLUDE_TITLE_RX.test(title)) return true;
+  // 地域不明かつタイトルに日本語が無い＝海外カメラとみなし除外（ハワイ/米/NZ等のサーフ配信対策）。
+  return region == null && !/[぀-ヿ一-鿿ー]/.test(title);
+}
 // videos.list の1件 → カメラ。いまライブ中でない・除外対象なら null。
 export function youtubeToCamera(v) {
   const sn = v?.snippet;
   if (sn?.liveBroadcastContent !== "live") return null; // “動作している(=今ライブ中)”のみ
   const title = sn.title || "(無題)", channel = sn.channelTitle || "";
-  if (EXCLUDE_CHANNELS.has(channel) || EXCLUDE_TITLE_RX.test(title)) return null;
   const loc = locateByName(title, channel);
-  // 地域不明かつタイトルに日本語が無い＝海外カメラとみなし除外（ハワイ/米/NZ等のサーフ配信対策）。
-  if (loc.region == null && !/[぀-ヿ一-鿿ー]/.test(title)) return null;
+  if (isExcludedYoutube(title, channel, loc.region)) return null;
   const viewers = v?.liveStreamingDetails?.concurrentViewers;
   const th = sn.thumbnails || {};
   return {
@@ -65,6 +69,7 @@ export function youtubeToCamera(v) {
     source: "youtube",
     title,
     place: channel,
+    channelId: sn.channelId || null, // 見つけた配信のチャンネルを次のビルドで調べるため（build-catalog.mjs）
     region: loc.region,
     category: guessCategory(title, channel),
     lat: loc.lat, lng: loc.lng, approxLocation: loc.approxLocation,
@@ -130,4 +135,15 @@ export function windyToCamera(w) {
     note: active ? (hasLive ? "Windy: ライブ配信" : "Windy: 稼働中（静止画/タイムラプス）") : "Windy: 停止中",
     lastChecked: w.lastUpdatedOn || null,
   };
+}
+
+// ---- 気象庁の火山カメラ ----------------------------------------------------
+// 画像名が約2分ごとに変わる。カメラのページ（volcam.php?VC=…）に直近の画像名が並んでいて、いちばん新しいものを使う。
+// 例: file_array[0]="../camera/506_8200C990/20261225182800.jpg"（名前は日本時間の撮影時刻）
+export function parseVolcamPage(html, pageUrl) {
+  const names = [...String(html).matchAll(/file_array\[\d+\]\s*=\s*"([^"]+\/(\d{14})\.jpe?g)"/gi)];
+  if (!names.length) return null;
+  const [, path, t] = names.reduce((a, b) => (b[2] > a[2] ? b : a));
+  const shotAt = new Date(`${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6, 8)}T${t.slice(8, 10)}:${t.slice(10, 12)}:${t.slice(12, 14)}+09:00`);
+  return isNaN(shotAt) ? null : { url: new URL(path, pageUrl).href, shotAt: shotAt.toISOString() };
 }

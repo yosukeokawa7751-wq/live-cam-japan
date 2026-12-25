@@ -8,18 +8,21 @@
 //
 //   YOUTUBE_API_KEY=xxx WINDY_API_KEY=yyy node tools/build-catalog.mjs
 //
-// クォータ安全設計: プレイリスト(1ユニット/ページ)中心＋検索は少数(16×100)。
-//   564再生リスト×最大2ページ＋videos.list＋検索 ≈ 2,700ユニット/回。
-//   8時間ごと(3回/日)で ≈ 8,100/日（無料枠1万/日内・要監視。超過時は空カタログ保護で既存維持）。
+// クォータ安全設計（無料枠は1日1万ユニット。使った量は毎回ログに出す）:
+//   検索 16回×100＝1,600 ＋ 再生リスト 571件×1ページ ＋ videos.list（候補50件ごとに1）≈ 2,700〜3,300ユニット/回・1日3回。
+//   ・再生リストの2ページ目を見るのは1日1回だけ。見つけた配信は次から「前回公開分」として毎回確認するので、見失わない。
+//   ・検索語は80語を16語ずつ順に回す（約2日で一巡）。同じ費用のまま、新しい配信が見つかる範囲が広がる。
+//   ・検索で見つかった配信のチャンネルも、次のビルドから新着1ページ分を調べる（1回100チャンネルまで・順番）。
+//   超過したときは、確認できなかった分を公開中のカタログで補う。
 // 一時障害(YouTube側5xx/backendError・通信タイムアウト)は再試行し、それでも駄目な分だけ飛ばす（ビルド全体は落とさない）。
 // Node 18+（グローバル fetch）。
 // ============================================================================
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { REGIONS, regionBoxes, DEFAULT_PLAYLISTS } from "../config.js";
+import { REGIONS, regionBoxes, regionOf, DEFAULT_PLAYLISTS } from "../config.js";
 import { guessCategory } from "../geo.js";
-import { youtubeToCamera, windyToCamera, locateByName } from "../cameras.js";
+import { youtubeToCamera, windyToCamera, locateByName, isExcludedYoutube } from "../cameras.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const OUT = join(__dirname, "..", "data", "catalog.json");
@@ -31,16 +34,30 @@ const WINDY_KEY = process.env.WINDY_API_KEY || "";
 // 再生リストは config.js の DEFAULT_PLAYLISTS を単一ソースとして共有（クライアントと一致）。
 // 564件＝全国網羅（北海道→沖縄＋河川防災/空港港湾/観光/サーフ）。
 const PLAYLISTS = DEFAULT_PLAYLISTS;
-// 検索は100ユニット/回と高価。チャンネル群(564)が地域網羅を担うので、検索は
-// 新規/未登録カメラの発見用に少数の広域クエリのみ（16クエリ×100=1,600ユニット）。
+// 検索は100ユニット/回と高価。チャンネル群が地域網羅を担うので、検索は新規/未登録カメラの発見用。
+// 全部を毎回は回せないので、SEARCHES_PER_RUN 語ずつ順番に使う。
 const SEARCH_QUERIES = [
   "ライブカメラ", "富士山 ライブ", "海 ライブカメラ", "空港 ライブカメラ",
   "河川 ライブカメラ", "道路 ライブカメラ", "サーフ ライブカメラ", "live camera japan",
   // 追加（現在ライブ中カメラを全ch横断で拾う・カテゴリ網羅）
   "湖 ライブカメラ", "温泉 ライブカメラ", "商店街 ライブカメラ", "展望台 ライブカメラ",
   "駅 ライブカメラ", "港 ライブカメラ", "夜景 ライブカメラ", "城 ライブカメラ",
+  // 種類をさらに広げる
+  "スキー場 ライブカメラ", "動物園 ライブカメラ", "水族館 ライブカメラ", "神社 ライブカメラ", "高速道路 ライブカメラ",
+  "ダム ライブカメラ", "漁港 ライブカメラ", "鉄道 ライブカメラ", "桜 ライブカメラ", "紅葉 ライブカメラ", "滝 ライブカメラ",
+  "離島 ライブカメラ", "火山 ライブカメラ", "キャンプ場 ライブカメラ", "定点カメラ ライブ", "お天気カメラ ライブ", "野鳥 ライブカメラ",
+  // 都道府県ごと
+  ...("北海道 青森 岩手 宮城 秋田 山形 福島 茨城 栃木 群馬 埼玉 千葉 東京 神奈川 新潟 富山 石川 福井 山梨 長野 岐阜 静岡 愛知 三重 " +
+    "滋賀 京都 大阪 兵庫 奈良 和歌山 鳥取 島根 岡山 広島 山口 徳島 香川 愛媛 高知 福岡 佐賀 長崎 熊本 大分 宮崎 鹿児島 沖縄").split(" ").map((p) => `${p} ライブカメラ`),
 ];
-const PLAYLIST_PAGES = 2; // 1プレイリストあたり最大ページ数（50件/ページ）。500本超に拡大したためクォータ配慮で2ページ（発掘時も2ページで実効確認済み）
+const SEARCHES_PER_RUN = 16;
+// 8時間ごとに1つ進む番号。検索語の順番と「1日1回」の判定に使う（BUILD_SLOT は動作確認用）
+const SLOT = Number(process.env.BUILD_SLOT || Math.floor(Date.now() / (8 * 3600e3)));
+const DEEP = SLOT % 3 === 0; // 1日3回のうち1回だけ、再生リストを2ページ目まで見る
+const EXTRA_CHANNELS_PER_RUN = 100;
+// チャンネルごと調べたときは、カメラと関係ない配信（雑談・ゲームなど）が混じるので、題名にカメラらしい語があるものだけ候補にする
+const CAMERA_TITLE_RX = /カメラ|camera|\bcam\b|定点|監視|ライブ映像|河川|海岸|漁港|ビーチ|beach/i;
+const PLAYLIST_PAGES = DEEP ? 2 : 1; // 1プレイリストあたり最大ページ数（50件/ページ）。500本超に拡大したためクォータ配慮で2ページ（発掘時も2ページで実効確認済み）
 
 // ===== YouTube =====
 const YT = "https://www.googleapis.com/youtube/v3";
@@ -48,10 +65,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const FETCH_TIMEOUT_MS = 20000; // 応答が無い通信でジョブが止まり続けないように
 // 一時障害とみなして再試行する理由（2026-10 に backendError 1回でビルド全体が落ちる失敗が4回発生）
 const YT_TRANSIENT = new Set(["backendError", "internalError", "serviceUnavailable", "network"]);
+let ytUnits = 0; // 使ったユニット数（失敗した呼び出しも数えられる）
 async function ytJson(path, params, tries = 3) {
   const usp = new URLSearchParams({ ...params, key: YT_KEY });
   for (let attempt = 1; ; attempt++) {
     let e;
+    ytUnits += path === "search" ? 100 : 1;
     try {
       const res = await fetch(`${YT}/${path}?${usp}`, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
       if (res.ok) return await res.json(); // 本文の途中切れ等も catch 側で通信エラー扱い→再試行
@@ -65,6 +84,11 @@ async function ytJson(path, params, tries = 3) {
     console.warn(`  ${e.message} → ${attempt}回目失敗、再試行`);
     await sleep(1000 * 2 ** (attempt - 1)); // 1秒, 2秒
   }
+}
+// チャンネルの新着1ページから、題名がカメラらしいものだけ
+async function ytChannelCameraIds(pid) {
+  const d = await ytJson("playlistItems", { part: "snippet", maxResults: "50", playlistId: pid });
+  return (d.items || []).filter((it) => CAMERA_TITLE_RX.test(it?.snippet?.title || "")).map((it) => it.snippet.resourceId?.videoId).filter(Boolean);
 }
 async function ytPlaylistIds(pid) {
   const ids=[]; let token="";
@@ -95,7 +119,8 @@ async function ytVideosLive(ids) {
   }
   return cams;
 }
-async function fetchYouTube(prevIds = []) {
+async function fetchYouTube(prevYt = [], seeds = []) {
+  const prevIds = prevYt.map((c) => c.id.replace(/^yt:/, ""));
   if (!YT_KEY) { console.warn("  (YOUTUBE_API_KEY未設定→YouTubeスキップ)"); return []; }
   const idSet=new Set();
   for (const pid of PLAYLISTS) {
@@ -108,13 +133,25 @@ async function fetchYouTube(prevIds = []) {
       }
     }
   }
-  for (const q of SEARCH_QUERIES) { try { (await ytSearchIds(q)).forEach(id=>idSet.add(id)); } catch(e){ console.warn("  search失敗",q,e.message); if(e.reason==="quotaExceeded"||e.reason==="rateLimitExceeded"){quotaHit=true;break;} } }
+  // 前回までに見つかった配信のチャンネルのうち、登録していないもの
+  const known = new Set(PLAYLISTS);
+  const extra = [...new Set(prevYt.map((c) => c.channelId).filter((id) => /^UC/.test(id || "")).map((id) => "UU" + id.slice(2)))].filter((p) => !known.has(p)).sort();
+  const extraNow = extra.length <= EXTRA_CHANNELS_PER_RUN ? extra : Array.from({ length: EXTRA_CHANNELS_PER_RUN }, (_, i) => extra[(SLOT * EXTRA_CHANNELS_PER_RUN + i) % extra.length]);
+  if (!quotaHit) for (const pid of extraNow) {
+    try { (await ytChannelCameraIds(pid)).forEach((id) => idSet.add(id)); }
+    catch (e) { if (e.reason === "quotaExceeded" || e.reason === "rateLimitExceeded") { quotaHit = true; break; } } // 新着を公開していないチャンネルは飛ばす
+  }
+  const queries = Array.from({ length: SEARCHES_PER_RUN }, (_, i) => SEARCH_QUERIES[(SLOT * SEARCHES_PER_RUN + i) % SEARCH_QUERIES.length]);
+  console.log(`  YouTube: 再生リスト ${PLAYLISTS.length}件×${PLAYLIST_PAGES}ページ・未登録チャンネル ${extraNow.length}/${extra.length}件・検索「${queries[0]}」〜「${queries.at(-1)}」`);
+  for (const q of queries) { try { (await ytSearchIds(q)).forEach(id=>idSet.add(id)); } catch(e){ console.warn("  search失敗",q,e.message); if(e.reason==="quotaExceeded"||e.reason==="rateLimitExceeded"){quotaHit=true;break;} } }
   // 前回公開していた配信も候補に足す。長く続く配信はチャンネルの新着100件から押し出され、再生リストだけでは見つからなくなる。
   // 続いているかは videos.list が判定するので、終わった配信が残ることはない（約1,400件で28ユニット）。
+  seeds.forEach((s) => idSet.add(s.id));
   const before=idSet.size; prevIds.forEach(id=>idSet.add(id));
   console.log(`  YouTube: 候補 ${before}件＋前回公開分から ${idSet.size-before}件`);
-  const cams=await ytVideosLive([...idSet]);
-  console.log(`  YouTube: ライブ ${cams.length}件`);
+  const seedById = new Map(seeds.map((s) => [`yt:${s.id}`, s]));
+  const cams=(await ytVideosLive([...idSet])).map((c) => withSeedPosition(c, seedById));
+  console.log(`  YouTube: ライブ ${cams.length}件（うち自治体の位置データつき ${cams.filter((c) => seedById.has(c.id)).length}件）・使用 約${ytUnits}ユニット`);
   return cams;
 }
 
@@ -162,6 +199,11 @@ async function fetchDeployedCatalog() {
     return Array.isArray(d.cameras) ? d.cameras : null;
   } catch { return null; }
 }
+// 自治体が公開している正確な位置があれば、名前からの推定より優先する
+function withSeedPosition(c, seedById) {
+  const s = seedById.get(c.id);
+  return s ? { ...c, lat: s.lat, lng: s.lng, approxLocation: false, region: regionOf(s.lat, s.lng) || c.region } : c;
+}
 // カメラの title/place から座標・地域・分類を現在の geo.js で再計算（辞書更新を反映）。
 function regeocode(c) {
   return { ...c, ...locateByName(c.title, c.place || ""), category: guessCategory(c.title, c.place || "") };
@@ -172,7 +214,9 @@ async function main() {
   // 前回の公開分。①続いている配信の再確認の候補 ②取得に失敗した分の補い に使う（読めなくても続行）。
   const prev = (await fetchDeployedCatalog()) || [];
   const prevYt = prev.filter((c) => c.source === "youtube"), prevWindy = prev.filter((c) => c.source === "windy");
-  const [yt, windy] = await Promise.all([fetchYouTube(prevYt.map((c) => c.id.replace(/^yt:/, ""))), fetchWindy()]);
+  const seeds = JSON.parse(await readFile(join(__dirname, "youtube-seeds.json"), "utf8")).videos;
+  const seedById = new Map(seeds.map((s) => [`yt:${s.id}`, s]));
+  const [yt, windy] = await Promise.all([fetchYouTube(prevYt, seeds), fetchWindy()]);
 
   // YouTube取得が不完全か（日次クォータ超過、または再試行しても取れず飛ばした分がある）
   const ytIncomplete = quotaHit || ytSkipped > 0;
@@ -184,11 +228,14 @@ async function main() {
   // 取得が不完全なときは、今回確認できなかった分だけ公開中カタログで補う（確認できて終了と分かった配信は戻さない）。
   // 補った分の lastChecked は元のまま残る＝画面側で「最終確認から24時間超」を要確認として表示できる。
   if (ytIncomplete) {
-    const n = add(prevYt.filter((c) => !checkedIds.has(c.id.replace(/^yt:/, ""))).map(regeocode));
+    // 前回公開後に除外の決まりを変えた場合、補った分から戻ってこないように同じ判定を通す
+    const n = add(prevYt.filter((c) => !checkedIds.has(c.id.replace(/^yt:/, ""))).map(regeocode)
+      .filter((c) => !isExcludedYoutube(c.title, c.place || "", c.region)).map((c) => withSeedPosition(c, seedById)));
     console.warn(`⚠ YouTube取得が不完全→今回 ${yt.length}件に、公開中カタログから ${n}件を補う`);
   }
   if (windyIncomplete) { // Windyだけ落ちたときに約1,500件が黙って消えるのを防ぐ。画像が2日以上前のものは停止とみなす既存基準に合わせる
-    const n = add(prevWindy.filter((c) => c.lastChecked && Date.now() - new Date(c.lastChecked).getTime() < 48 * 3600e3));
+    const n = add(prevWindy.filter((c) => c.lastChecked && Date.now() - new Date(c.lastChecked).getTime() < 48 * 3600e3
+      && (!c.place || /Japan$/.test(c.place)))); // 国外（韓国など）は除外の決まりどおり戻さない
     console.warn(`⚠ Windy取得が不完全→今回 ${windy.length}件に、公開中カタログから ${n}件を補う`);
   }
   const cameras = [...byId.values()];

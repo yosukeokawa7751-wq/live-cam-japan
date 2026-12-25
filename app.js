@@ -1,8 +1,8 @@
 // ============================================================================
 // app.js  ―  統合・描画・地図・ライブ判定
 // ============================================================================
-import { REGIONS, CATEGORIES, DEFAULT_PLAYLISTS, loadSettings, saveSettings } from "./config.js?v=9";
-import { fetchYouTube, fetchWindy, fetchDirect, probeImage } from "./sources.js?v=9";
+import { REGIONS, CATEGORIES, DEFAULT_PLAYLISTS, loadSettings, saveSettings } from "./config.js?v=10";
+import { fetchYouTube, fetchWindy, fetchDirect, probeImage, latestImage } from "./sources.js?v=10";
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -30,7 +30,7 @@ const state = {
   catalogGeneratedAt: null,
 };
 
-const SOURCE_LABEL = { youtube: "YouTube", windy: "Windy", direct: "河川・自治体", catalog: "公開データ" };
+const SOURCE_LABEL = { youtube: "YouTube", windy: "Windy", direct: "公共カメラ", catalog: "公開データ" };
 const STATUS_META = {
   live:       { label: "稼働中",   cls: "ok",   color: "#22c55e" },
   reported:   { label: "稼働(報告)", cls: "rep",  color: "#14b8a6" },
@@ -45,7 +45,7 @@ function initMap() {
   const map = L.map("map", { zoomControl: true, attributionControl: true }).setView([37.8, 137.5], 5);
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
-    attribution: "&copy; <a href='https://www.openstreetmap.org/copyright' target='_blank' rel='noopener'>OpenStreetMap</a> contributors ｜ カメラ: <a href='https://www.windy.com/webcams' target='_blank' rel='noopener'>Windy.com</a> / YouTube / <a href='https://www.river.go.jp/' target='_blank' rel='noopener'>国土交通省 川の防災情報</a>",
+    attribution: "&copy; <a href='https://www.openstreetmap.org/copyright' target='_blank' rel='noopener'>OpenStreetMap</a> contributors ｜ カメラ: <a href='https://www.windy.com/webcams' target='_blank' rel='noopener'>Windy.com</a> / YouTube / <a href='https://www.river.go.jp/' target='_blank' rel='noopener'>国土交通省 川の防災情報</a>・各国道事務所 / <a href='https://www.jma.go.jp/' target='_blank' rel='noopener'>気象庁</a> / <a href='https://camera.mics.kaiho.mlit.go.jp/camstream/' target='_blank' rel='noopener'>海上保安庁</a> / <a href='https://www.sizenken.biodic.go.jp/' target='_blank' rel='noopener'>環境省</a> / 栃木県",
   }).addTo(map);
   // 大量マーカーをまとめるクラスタリング（プラグイン未読込時はlayerGroupにフォールバック）
   state.layer = (typeof L.markerClusterGroup === "function")
@@ -306,7 +306,9 @@ function cardHtml(cam) {
   const sm = STATUS_META[cam.status] || STATUS_META.unverified;
   const thumb = cam.thumbUrl || cam.imageUrl;
   // 画像読込失敗（Windyトークン失効・hotlink拒否等）はプレースホルダに切替
-  const thumbHtml = thumb
+  const thumbHtml = cam.latestPage
+    ? `<img class="thumb" data-latest="${escapeAttr(cam.id)}" alt="" referrerpolicy="no-referrer" onerror="this.classList.add('broken')">` // 画像名は見える所に来てから引く（watchLatestThumbs）
+    : thumb
     ? `<img class="thumb" loading="lazy" src="${escapeAttr(thumb)}" alt="" referrerpolicy="no-referrer" onerror="this.classList.add('broken')">`
     : `<div class="thumb noimg">NO IMAGE</div>`;
   const fresh = cam.source === "windy" && cam.lastChecked ? `<span class="fresh" title="Windy最終更新">🕒${relTime(cam.lastChecked)}</span>` : "";
@@ -350,6 +352,24 @@ function renderCards(cams) {
     html += `<button id="moreBtn" class="morebtn">さらに表示（残り ${cams.length - limit}件）</button>`;
   }
   grid.innerHTML = html;
+  watchLatestThumbs(grid);
+}
+
+// 火山カメラのサムネイル。画像名が変わり続けるので、カードが画面に近づいたときに最新の画像名を引いてから読み込む
+let _thumbObserver = null;
+function watchLatestThumbs(grid) {
+  _thumbObserver?.disconnect();
+  const imgs = grid.querySelectorAll("img[data-latest]");
+  if (!imgs.length) return;
+  _thumbObserver = new IntersectionObserver((entries, ob) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      ob.unobserve(e.target);
+      const cam = state.cameras.find((c) => c.id === e.target.dataset.latest);
+      if (cam) latestImage(cam).then((v) => { if (v) e.target.src = v.url; else e.target.classList.add("broken"); });
+    }
+  }, { rootMargin: "200px" });
+  imgs.forEach((el) => _thumbObserver.observe(el));
 }
 
 // 推定位置（同一地名で座標が重複しがち）はIDから決定的に小さくずらして重なりを防ぐ。
@@ -486,7 +506,8 @@ function openModal(id) {
   let player = "";
   let initYt = false;
   if (cam.embedType === "image") {
-    player = `<img id="liveImg" class="player" src="${escapeAttr(cam.imageUrl)}" referrerpolicy="no-referrer" alt="${escapeAttr(cam.title)}">`;
+    // 火山カメラは最新の画像名を引いてから読み込む（一覧にある画像は数時間で消えるため）
+    player = `<img id="liveImg" class="player" ${cam.latestPage ? "" : `src="${escapeAttr(cam.imageUrl)}" `}referrerpolicy="no-referrer" alt="${escapeAttr(cam.title)}">`;
   } else if (cam.source === "youtube" && cam.embeddable === false) {
     // 埋め込み禁止が事前に分かっている → 即YouTube誘導
     player = ytFallbackHtml(cam);
@@ -512,7 +533,7 @@ function openModal(id) {
       ${cam.place ? `<span class="mplace">${escapeHtml(cam.place)}</span>` : ""}
       ${cam.note ? `<span class="mnote">${escapeHtml(cam.note)}</span>` : ""}
       ${cam.source === "windy" && cam.lastChecked ? `<span class="mnote">🕒 更新 ${relTime(cam.lastChecked)}</span>` : ""}
-      ${cam.shotInfoUrl ? `<span id="shotTime" class="mnote"></span>` : ""}
+      ${cam.shotInfoUrl || cam.latestPage || cam.shotAt ? `<span id="shotTime" class="mnote"></span>` : ""}
       ${cam.approxLocation ? `<span class="mnote">📍 地図上の位置は名称からの推定です</span>` : ""}
       ${safeUrl(cam.detailUrl) ? `<a class="ext" href="${escapeAttr(safeUrl(cam.detailUrl))}" target="_blank" rel="noopener">元ページを開く ↗</a>` : ""}
     </div>`;
@@ -535,9 +556,11 @@ function openModal(id) {
     const img = $("#liveImg");
     img.addEventListener("error", () => { img.hidden = true; $("#modalBody .playerwrap").dataset.msg = "画像を取得できませんでした"; });
     img.addEventListener("load", () => { img.hidden = false; delete $("#modalBody .playerwrap")?.dataset.msg; });
-    showShotTime(cam);
-    state._imgTimer = setInterval(() => {
+    if (cam.latestPage) showLatestImage(cam); else showShotTime(cam);
+    // 国立公園など（shotAt つき）は画像名が毎時変わり、同じURLを読み直しても変わらないので更新しない
+    if (!cam.shotAt || cam.latestPage) state._imgTimer = setInterval(() => {
       if (document.hidden) return; // 見ていない間は取りに行かない
+      if (cam.latestPage) return showLatestImage(cam);
       showShotTime(cam);
       const base = cam.imageUrl.split("?")[0];
       const q = cam.imageUrl.includes("?") ? cam.imageUrl.split("?")[1] + "&" : "";
@@ -546,15 +569,28 @@ function openModal(id) {
   }
 }
 // 河川カメラの撮影時刻（提供元のJSON）を再生画面に出す。取れない・時刻が無いカメラでは何も出さない
+function putShotTime(t) {
+  const el = $("#shotTime");
+  if (!el || isNaN(t)) return;
+  el.textContent = `📷 撮影 ${t.toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}（${relTime(t)}）`;
+}
+// 火山カメラ: 最新の画像名を引いて表示し、その撮影時刻も出す
+async function showLatestImage(cam) {
+  const token = state._modalToken;
+  const v = await latestImage(cam);
+  const img = $("#liveImg");
+  if (token !== state._modalToken || !img) return; // 待っている間に閉じた・別のカメラを開いた
+  if (!v) { if (!img.src) { img.hidden = true; $("#modalBody .playerwrap").dataset.msg = "画像を取得できませんでした"; } return; }
+  if (img.src !== v.url) img.src = v.url;
+  putShotTime(new Date(v.shotAt));
+}
 async function showShotTime(cam) {
-  if (!cam.shotInfoUrl) return;
+  if (!cam.shotInfoUrl) { if (cam.shotAt) putShotTime(new Date(cam.shotAt)); return; }
   const token = state._modalToken;
   try {
     const res = await fetch(cam.shotInfoUrl, { cache: "no-cache" });
     const t = new Date((await res.json()).create_time || NaN);
-    const el = $("#shotTime");
-    if (token !== state._modalToken || !el || isNaN(t)) return;
-    el.textContent = `📷 撮影 ${t.toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}（${relTime(t)}）`;
+    if (token === state._modalToken) putShotTime(t);
   } catch (_) {}
 }
 // 一覧のカードの★を、お気に入りの状態に合わせる（作り直さないのでフォーカスも保たれる）

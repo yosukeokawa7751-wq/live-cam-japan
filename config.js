@@ -625,6 +625,14 @@ export const DEFAULT_PLAYLISTS = [
   "UUqptvzf0hRAA8lUdYLaPFmw", // 【公式】北海道北斗市役所
   "UUANnelBFKc87b7yujShu75w", // 城島高原cam
   "UUjWRnzuLd-LYnx7x71xemBw", // しらびそ高原
+  // 国土交通省 九州地方整備局の公式一覧（kasen_youtube.html・2026-12-25 確認）のうち未登録だったもの
+  "UU8uB986Td-iG6x7BF0F1JEw", // 松浦川（九州地方整備局 河川カメラ）
+  "UU6SRM2ygDykHf_ZDehui9nQ", // 六角川（九州地方整備局 河川カメラ）
+  "UUXFM2y5gLvQlYxjQO-ravYg", // 大分川（九州地方整備局 河川カメラ）
+  "UUUzji-9dJQaOHiTRdQ5xLIw", // 大野川（九州地方整備局 河川カメラ）
+  "UU0UWfFM6GL2jSWLuiUBXoWg", // 番匠川（九州地方整備局 河川カメラ）
+  "UU_8ds6S_qjqc89705G5wceA", // 大淀川（九州地方整備局 河川カメラ）
+  "UUJ9F_aQ05kuUkQRCcrh1XgA", // 肝属川（九州地方整備局 河川カメラ）
 ];
 
 // 既定の設定（localStorageに無ければこれを使う）
